@@ -10,6 +10,11 @@ and this project adheres to
 
 ### Added
 
+- Iterative Lark grammar lexer, parser (`LarkGrammar`, `LarkOptions`), and `Cfg`
+  compiler (`compile_lark`, `compile_lark_with_json_hook`) supporting EBNF
+  grouping and quantifiers, string/regex terminals, `<name>` and `<[id]>`
+  special tokens, `%ignore`, `%llguidance {}`, and extensible `%json` schema
+  hooks under `Limits` budgets.
 - Iterative byte-level Earley CFG engine (`Cfg`, `CfgBuilder`, `EarleyParser`)
   with Aycock–Horspool nullability, Leo right-recursion optimization,
   cross-terminal BPE lexer-trie masking (`CfgMasker`), and DP-covered
