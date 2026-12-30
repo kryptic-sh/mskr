@@ -70,16 +70,19 @@ impl StringFormat {
 }
 
 /// Combined JSON Schema string constraints (`minLength`, `maxLength`, `pattern`, `format`).
+///
+/// Intersecting two string schemas (for example via `allOf` or `$ref` siblings) can accumulate
+/// multiple `pattern` and `format` constraints, all of which must hold simultaneously.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StringConstraint {
     /// Optional minimum number of Unicode scalar values (`minLength`).
     pub min_length: Option<usize>,
     /// Optional maximum number of Unicode scalar values (`maxLength`).
     pub max_length: Option<usize>,
-    /// Optional ECMA-262 / JSON Schema regular expression (`pattern`).
-    pub pattern: Option<String>,
-    /// Optional standard `format` validator.
-    pub format: Option<StringFormat>,
+    /// ECMA-262 / JSON Schema regular expressions (`pattern`), all of which must match.
+    pub patterns: Vec<String>,
+    /// Standard `format` validators, all of which must match.
+    pub formats: Vec<StringFormat>,
 }
 
 impl StringConstraint {
@@ -89,37 +92,83 @@ impl StringConstraint {
         Self {
             min_length: None,
             max_length: None,
-            pattern: None,
-            format: None,
+            patterns: Vec::new(),
+            formats: Vec::new(),
         }
     }
 
-    /// Sets [`Self::min_length`].
+    /// Sets [`Self::min_length`], tightening if a lower minimum was already present.
     #[must_use]
-    pub const fn with_min_length(mut self, min: usize) -> Self {
-        self.min_length = Some(min);
+    pub fn with_min_length(mut self, min: usize) -> Self {
+        self.min_length = Some(self.min_length.map_or(min, |prev| prev.max(min)));
         self
     }
 
-    /// Sets [`Self::max_length`].
+    /// Sets [`Self::max_length`], tightening if a higher maximum was already present.
     #[must_use]
-    pub const fn with_max_length(mut self, max: usize) -> Self {
-        self.max_length = Some(max);
+    pub fn with_max_length(mut self, max: usize) -> Self {
+        self.max_length = Some(self.max_length.map_or(max, |prev| prev.min(max)));
         self
     }
 
-    /// Sets [`Self::pattern`].
+    /// Adds a `pattern` constraint (deduplicated).
     #[must_use]
     pub fn with_pattern(mut self, pattern: impl Into<String>) -> Self {
-        self.pattern = Some(pattern.into());
+        let pat = pattern.into();
+        if !self.patterns.iter().any(|existing| existing == &pat) {
+            self.patterns.push(pat);
+        }
         self
     }
 
-    /// Sets [`Self::format`].
+    /// Adds a `format` constraint (deduplicated).
     #[must_use]
-    pub const fn with_format(mut self, format: StringFormat) -> Self {
-        self.format = Some(format);
+    pub fn with_format(mut self, format: StringFormat) -> Self {
+        if !self.formats.contains(&format) {
+            self.formats.push(format);
+        }
         self
+    }
+
+    /// Returns `true` if `min_length > max_length`, making the constraint trivially unsatisfiable.
+    #[must_use]
+    pub const fn is_trivially_empty(&self) -> bool {
+        match (self.min_length, self.max_length) {
+            (Some(min), Some(max)) => min > max,
+            _ => false,
+        }
+    }
+
+    /// Intersects two [`StringConstraint`]s by tightening length bounds and combining all
+    /// `pattern` and `format` constraints deterministically.
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Self {
+        let min_length = match (self.min_length, other.min_length) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let max_length = match (self.max_length, other.max_length) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let mut patterns = self.patterns.clone();
+        for pat in &other.patterns {
+            if !patterns.iter().any(|existing| existing == pat) {
+                patterns.push(pat.clone());
+            }
+        }
+        let mut formats = self.formats.clone();
+        for &fmt in &other.formats {
+            if !formats.contains(&fmt) {
+                formats.push(fmt);
+            }
+        }
+        Self {
+            min_length,
+            max_length,
+            patterns,
+            formats,
+        }
     }
 }
 
@@ -214,22 +263,20 @@ const URI_PATTERN: &str = concat!(
 /// Returns [`Error::InvalidRegex`] if `constraint.pattern` is invalid, or
 /// [`Error::BudgetExceeded`] if compiling or intersecting the DFA exceeds `limits`.
 pub fn compile_string_dfa(constraint: &StringConstraint, limits: Limits) -> Result<ByteDfa> {
-    if let (Some(min), Some(max)) = (constraint.min_length, constraint.max_length) {
-        if min > max {
-            return Ok(ByteDfa::empty());
-        }
+    if constraint.is_trivially_empty() {
+        return Ok(ByteDfa::empty());
     }
 
     let mut dfa =
         compile_json_string_length_dfa(constraint.min_length, constraint.max_length, limits)?;
 
-    if let Some(format) = constraint.format {
+    for &format in &constraint.formats {
         let fmt_pat = format!("\"{}\"", format.regex_pattern());
         let fmt_dfa = ByteDfa::compile(&fmt_pat, RegexOptions::new(), limits)?;
         dfa = dfa.intersect(&fmt_dfa, limits)?;
     }
 
-    if let Some(pattern) = &constraint.pattern {
+    for pattern in &constraint.patterns {
         let pat_dfa = compile_json_string_pattern_dfa(pattern, limits)?;
         dfa = dfa.intersect(&pat_dfa, limits)?;
     }
@@ -276,12 +323,11 @@ fn compile_json_string_length_dfa(
 }
 
 /// Compiles a JSON Schema `pattern` (unanchored by default unless `^`/`$` are present) into a
-/// JSON-quoted string DFA.
+/// raw UTF-8 string [`ByteDfa`] (without JSON quotes or JSON escape lifting).
 ///
-/// Splits top-level `|` alternations so anchors apply per branch (e.g. `^foo|bar$`), and
-/// compiles with `dot_matches_new_line = false` to match ECMA-262 / JSON Schema semantics where
-/// `.` excludes `\n`.
-fn compile_json_string_pattern_dfa(pattern: &str, limits: Limits) -> Result<ByteDfa> {
+/// Used both as the inner automaton for [`compile_json_string_pattern_dfa`] and to match
+/// `patternProperties` regexes against literal `properties` keys.
+pub(crate) fn compile_unanchored_pattern_dfa(pattern: &str, limits: Limits) -> Result<ByteDfa> {
     let branches = split_top_level_alt(pattern);
     let mut full = String::with_capacity(pattern.len() + branches.len() * 16);
     if branches.len() > 1 {
@@ -313,7 +359,17 @@ fn compile_json_string_pattern_dfa(pattern: &str, limits: Limits) -> Result<Byte
         full.push(')');
     }
 
-    let inner = ByteDfa::compile(&full, RegexOptions::new(), limits)?;
+    ByteDfa::compile(&full, RegexOptions::new(), limits)
+}
+
+/// Compiles a JSON Schema `pattern` (unanchored by default unless `^`/`$` are present) into a
+/// JSON-quoted string DFA.
+///
+/// Splits top-level `|` alternations so anchors apply per branch (e.g. `^foo|bar$`), and
+/// compiles with `dot_matches_new_line = false` to match ECMA-262 / JSON Schema semantics where
+/// `.` excludes `\n`.
+fn compile_json_string_pattern_dfa(pattern: &str, limits: Limits) -> Result<ByteDfa> {
+    let inner = compile_unanchored_pattern_dfa(pattern, limits)?;
     inner.lift_to_json_string(limits)
 }
 

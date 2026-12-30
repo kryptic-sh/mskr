@@ -10,6 +10,12 @@ and this project adheres to
 
 ### Added
 
+- Iterative RFC 8259 JSON parser (`JsonValue`, RFC 6901 JSON Pointer, iterative
+  `Drop`), JSON Schema dialect/shape validator (`validate_schema`, returning
+  `Error::UnsupportedKeyword` on refused keywords/dialects), arena-allocated
+  `SchemaIr`, and cycle-safe `allOf`/intersection normalizer
+  (`compile_schema_ir`, `build_schema_ir`, post-intersection
+  `default_number_bounds`, exact numeric + multi-pattern string intersections).
 - Exact arbitrary-precision base-10 decimal arithmetic (`Decimal`), DFA product
   intersection/union/JSON-string lifting (`ByteDfa::intersect`, `union`,
   `lift_to_json_string`), exact numeric range and `multipleOf` DFA compilation

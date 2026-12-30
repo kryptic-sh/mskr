@@ -1,12 +1,31 @@
-//! JSON Schema numeric, string, and format automata builders.
+//! JSON Schema parsing, dialect/shape validation, normalized IR, intersection, and numeric/string
+//! automata builders.
 //!
-//! This module provides exact arbitrary-precision numeric range and `multipleOf` DFA
-//! compilation ([`number`]) and RFC 8259 JSON string length, pattern, format, and literal DFA
-//! compilation ([`string`]).
+//! This module provides:
+//! - Iterative RFC 8259 JSON parsing and RFC 6901 JSON Pointer resolution ([`json`]),
+//! - Iterative dialect, keyword, and `$ref` validation ([`validate`]),
+//! - Normalized schema IR arena ([`ir`]) and cycle-safe `allOf` / sibling / `patternProperties`
+//!   intersection ([`intersect`]),
+//! - Exact arbitrary-precision numeric range and `multipleOf` DFA compilation ([`number`]), and
+//! - RFC 8259 JSON string length, pattern, format, and literal DFA compilation ([`string`]).
 
+pub mod intersect;
+pub mod ir;
+pub mod json;
 pub mod number;
+mod raw;
 pub mod string;
+pub mod validate;
 
+pub use intersect::build_schema_ir;
+pub use intersect::compile_schema_ir;
+pub use ir::ArraySchema;
+pub use ir::ObjectSchema;
+pub use ir::SchemaIr;
+pub use ir::SchemaNode;
+pub use ir::SchemaNodeId;
+pub use ir::SchemaOptions;
+pub use json::JsonValue;
 pub use number::Bound;
 pub use number::NumberBounds;
 pub use number::NumberConstraint;
@@ -16,3 +35,5 @@ pub use string::StringFormat;
 pub use string::compile_json_string_enum;
 pub use string::compile_json_string_literal;
 pub use string::compile_string_dfa;
+pub use validate::SchemaDialect;
+pub use validate::validate_schema;

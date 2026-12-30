@@ -156,7 +156,7 @@ From `infr/crates/infr-llama/src/grammar.rs` and
   validators (`date`, `time`, `date-time`, `uuid`, `email`, `uri`, `ipv4`,
   `ipv6`).
 
-### 6. JSON Schema IR, dialect/shape validator, and intersection normalizer
+### 6. JSON Schema IR, dialect/shape validator, and intersection normalizer (done)
 
 - Iterative shape & dialect validator (`src/schema/validate.rs`): enforces
   `Limits` (`max_json_values`, `max_schema_depth`, `max_refs`), accepted
