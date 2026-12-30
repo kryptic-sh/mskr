@@ -10,6 +10,7 @@
 mod error;
 mod limits;
 mod mask;
+pub mod regex;
 #[cfg(feature = "tknz")]
 mod tknz_bridge;
 mod trie;
@@ -22,6 +23,10 @@ pub use error::Result;
 pub use limits::Limits;
 pub use mask::AllowedIter;
 pub use mask::TokenMask;
+pub use regex::ByteDfa;
+pub use regex::DfaStateId;
+pub use regex::RegexMasker;
+pub use regex::RegexOptions;
 pub use trie::PrefixMatches;
 pub use trie::TokenEntry;
 pub use trie::TokenTrie;

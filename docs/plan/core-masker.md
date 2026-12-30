@@ -89,7 +89,7 @@ From `infr/crates/infr-llama/src/grammar.rs` and
 - Optional `tknz` Cargo feature (`src/tknz_bridge.rs`):
   `TokenTrie::from_tknz(tokenizer: &tknz::Tokenizer, vocab_size: usize, eos_ids: &[u32])`.
 
-### 2. Pure-Rust byte-level Regex engine and DFA trie masker
+### 2. Pure-Rust byte-level Regex engine and DFA trie masker (done)
 
 - Regex parser & AST (`src/regex/parse.rs`): literals, escapes, character
   classes (`[...]`, `[^...]`, `\d`, `\w`, `\s`, `.`), Unicode scalar ranges,
@@ -98,13 +98,12 @@ From `infr/crates/infr-llama/src/grammar.rs` and
 - UTF-8 byte-range compiler (`src/regex/utf8.rs`): lowers Unicode scalar ranges
   into exact 1-to-4-byte UTF-8 transition sequences so the DFA runs purely on
   bytes (`u8`) while enforcing valid UTF-8.
-- Thompson NFA + lazy/cached byte DFA (`src/regex/dfa.rs`): deterministic byte
-  stepping, dead-state pruning, accepting-state query, forced-byte-prefix
-  extraction (for fast-forward), and `Limits::max_dfa_states` / fuel metering.
-- Trie-vs-DFA walker (`src/regex/mask.rs`): walks `TokenTrie` against a DFA
-  state with dead-state subtree pruning and optional per-state `TokenMask`
-  caching, proving exact `compute_mask` ↔ `try_accept` parity on byte and BPE
-  vocabularies.
+- Thompson NFA + byte DFA (`src/regex/dfa.rs`): deterministic byte stepping,
+  dead-state pruning, accepting-state query, forced-byte-prefix extraction (for
+  fast-forward), and `Limits::max_dfa_states` / fuel metering.
+- Trie-vs-DFA walker (`src/regex/masker.rs`): walks `TokenTrie` against a DFA
+  state with dead-state subtree pruning, proving exact `compute_mask` ↔
+  `advance_token` parity on byte and BPE vocabularies.
 
 ### 3. Iterative Earley CFG engine and fast-forward tokens
 
