@@ -6,6 +6,7 @@
 
 mod dfa;
 mod masker;
+mod ops;
 mod parse;
 mod utf8;
 

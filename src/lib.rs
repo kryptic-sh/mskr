@@ -8,11 +8,13 @@
 #![warn(missing_docs)]
 
 pub mod cfg;
+pub mod decimal;
 mod error;
 pub mod lark;
 mod limits;
 mod mask;
 pub mod regex;
+pub mod schema;
 #[cfg(feature = "tknz")]
 mod tknz_bridge;
 mod trie;
@@ -29,6 +31,7 @@ pub use cfg::ProductionId;
 pub use cfg::RuleId;
 pub use cfg::Symbol;
 pub use cfg::TerminalId;
+pub use decimal::Decimal;
 pub use error::Error;
 pub use error::Result;
 pub use lark::LarkExpr;
@@ -48,6 +51,11 @@ pub use regex::DfaStateId;
 pub use regex::LiveBytes;
 pub use regex::RegexMasker;
 pub use regex::RegexOptions;
+pub use schema::Bound;
+pub use schema::NumberBounds;
+pub use schema::NumberConstraint;
+pub use schema::StringConstraint;
+pub use schema::StringFormat;
 pub use trie::PrefixMatches;
 pub use trie::TokenEntry;
 pub use trie::TokenTrie;

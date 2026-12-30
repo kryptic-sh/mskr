@@ -21,7 +21,7 @@ const UNPATCHED: u32 = u32::MAX;
 /// [`DfaStateId::DEAD`] (`0`) is reserved for the canonical dead (sink) state from which no
 /// accepting state is reachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DfaStateId(u32);
+pub struct DfaStateId(pub(super) u32);
 
 impl DfaStateId {
     /// Canonical dead (non-co-accessible) sink state.
@@ -58,14 +58,14 @@ pub enum LiveBytes {
 /// accepting state), so dead-state pruning in trie masking is both sound and complete.
 #[derive(Debug, Clone)]
 pub struct ByteDfa {
-    byte_classes: [u8; 256],
-    class_rep: Vec<u8>,
-    class_size: Vec<u16>,
-    num_classes: usize,
-    transitions: Vec<DfaStateId>,
-    accepting: Vec<bool>,
-    start: DfaStateId,
-    state_count: usize,
+    pub(super) byte_classes: [u8; 256],
+    pub(super) class_rep: Vec<u8>,
+    pub(super) class_size: Vec<u16>,
+    pub(super) num_classes: usize,
+    pub(super) transitions: Vec<DfaStateId>,
+    pub(super) accepting: Vec<bool>,
+    pub(super) start: DfaStateId,
+    pub(super) state_count: usize,
 }
 
 impl ByteDfa {
@@ -164,6 +164,27 @@ impl ByteDfa {
             start: DfaStateId(1),
             state_count,
         })
+    }
+
+    /// Builds a canonical empty [`ByteDfa`] that matches no byte strings.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            byte_classes: [0; 256],
+            class_rep: vec![0],
+            class_size: vec![256],
+            num_classes: 1,
+            transitions: vec![DfaStateId::DEAD],
+            accepting: vec![false],
+            start: DfaStateId::DEAD,
+            state_count: 1,
+        }
+    }
+
+    /// Returns `true` if this DFA matches no byte strings.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.start.is_dead()
     }
 
     /// Returns the initial state of this DFA.

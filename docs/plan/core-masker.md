@@ -134,7 +134,7 @@ From `infr/crates/infr-llama/src/grammar.rs` and
 - Validation of undefined rules, empty grammars, unknown special tokens, and
   cycle/budget limits with diagnostic `Error::InvalidLark`.
 
-### 5. Exact decimal arithmetic and numeric / string / format automata
+### 5. Exact decimal arithmetic and numeric / string / format automata (done)
 
 - Exact base-10 decimal type (`src/decimal.rs`): arbitrary-precision integer
   mantissa + `i32` scale parsed directly from `serde_json::Number` / string text

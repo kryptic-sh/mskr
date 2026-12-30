@@ -10,6 +10,12 @@ and this project adheres to
 
 ### Added
 
+- Exact arbitrary-precision base-10 decimal arithmetic (`Decimal`), DFA product
+  intersection/union/JSON-string lifting (`ByteDfa::intersect`, `union`,
+  `lift_to_json_string`), exact numeric range and `multipleOf` DFA compilation
+  (`NumberConstraint`, `NumberBounds`, `compile_number_dfa`), and JSON string
+  length/pattern/format DFA compilation (`StringConstraint`, `StringFormat`,
+  `compile_string_dfa`) under `Limits` budgets.
 - Iterative Lark grammar lexer, parser (`LarkGrammar`, `LarkOptions`), and `Cfg`
   compiler (`compile_lark`, `compile_lark_with_json_hook`) supporting EBNF
   grouping and quantifiers, string/regex terminals, `<name>` and `<[id]>`
