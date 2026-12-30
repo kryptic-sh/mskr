@@ -250,6 +250,12 @@ impl CfgBuilder {
         }
     }
 
+    /// Returns the abstract compile-fuel units consumed by this builder so far.
+    #[must_use]
+    pub const fn fuel_used(&self) -> usize {
+        self.fuel_used
+    }
+
     /// Declares a new nonterminal rule with the given `name` and returns its [`RuleId`].
     ///
     /// # Errors

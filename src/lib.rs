@@ -9,6 +9,7 @@
 
 pub mod cfg;
 mod error;
+pub mod lark;
 mod limits;
 mod mask;
 pub mod regex;
@@ -30,6 +31,15 @@ pub use cfg::Symbol;
 pub use cfg::TerminalId;
 pub use error::Error;
 pub use error::Result;
+pub use lark::LarkExpr;
+pub use lark::LarkExprId;
+pub use lark::LarkGrammar;
+pub use lark::LarkOptions;
+pub use lark::LarkRule;
+pub use lark::RuleKind;
+pub use lark::RuleModifier;
+pub use lark::compile_lark;
+pub use lark::compile_lark_with_json_hook;
 pub use limits::Limits;
 pub use mask::AllowedIter;
 pub use mask::TokenMask;

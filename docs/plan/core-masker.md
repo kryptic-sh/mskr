@@ -121,7 +121,7 @@ From `infr/crates/infr-llama/src/grammar.rs` and
   forced special tokens or maximal forced byte prefixes from the active Earley +
   DFA frontier and greedily matches longest valid tokens in `TokenTrie`.
 
-### 4. Lark grammar parser
+### 4. Lark grammar parser (done)
 
 - Lexer and parser for Lark syntax (`src/lark.rs`): rule definitions,
   alternatives (`|`), grouping `(...)`, quantifiers (`?`, `*`, `+`, `{m,n}`),
