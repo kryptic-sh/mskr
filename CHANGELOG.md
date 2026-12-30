@@ -10,6 +10,9 @@ and this project adheres to
 
 ### Added
 
+- Integration parity, schema edge-case, and randomized soundness test suites
+  (`tests/infr_parity.rs`, `tests/schema_edge_cases.rs`,
+  `tests/mask_soundness.rs`) plus `README.md` quickstart documentation.
 - Iterative JSON Schema IR → CFG compiler (`compile_json_schema`,
   `compile_json_schema_value`, `compile_schema_ir_to_cfg`,
   `splice_json_schema_into_cfg`, `JsonSchemaOptions`, `ByteDfa::difference`

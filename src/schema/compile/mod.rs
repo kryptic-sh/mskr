@@ -228,11 +228,31 @@ impl<'a, 'b> SchemaCompiler<'a, 'b> {
         limits: Limits,
     ) -> Result<Self> {
         let base_cfg_fuel = cfg.fuel_used();
+        let mut fuel_used = 0usize;
         let ws = if options.whitespace_pattern.is_empty() {
             None
         } else {
+            let raw_dfa =
+                ByteDfa::compile(&options.whitespace_pattern, RegexOptions::new(), limits)
+                    .map_err(|err| normalize_fuel_err(err, limits.max_compile_fuel))?;
+            // Structural JSON whitespace is always optional around delimiters (matching
+            // `llguidance` / `infr` where `whitespace_pattern` is e.g. `[\x20\x0A\x0D\x09]{1,20}`).
+            let opt_dfa = if raw_dfa.is_accepting(raw_dfa.start()) {
+                raw_dfa
+            } else {
+                let opt_pattern = format!("({})?", options.whitespace_pattern);
+                ByteDfa::compile(&opt_pattern, RegexOptions::new(), limits)
+                    .map_err(|err| normalize_fuel_err(err, limits.max_compile_fuel))?
+            };
+            fuel_used = fuel_used.saturating_add(opt_dfa.state_count());
+            if fuel_used > limits.max_compile_fuel {
+                return Err(Error::budget_exceeded(
+                    "max_compile_fuel",
+                    limits.max_compile_fuel,
+                ));
+            }
             let tid = cfg
-                .add_regex(&options.whitespace_pattern, RegexOptions::new())
+                .add_terminal_dfa(opt_dfa)
                 .map_err(|err| normalize_fuel_err(err, limits.max_compile_fuel))?;
             Some(tid)
         };
@@ -283,7 +303,7 @@ impl<'a, 'b> SchemaCompiler<'a, 'b> {
             options,
             limits,
             base_cfg_fuel,
-            fuel_used: 0,
+            fuel_used,
             node_rules: vec![None; ir.len()],
             pending: Vec::new(),
             term,
@@ -716,7 +736,7 @@ impl<'a, 'b> SchemaCompiler<'a, 'b> {
             if idx < prefix_rules.len() {
                 prefix_rules[idx]
             } else {
-                tail_rule.unwrap_or(prefix_rules[0])
+                tail_rule.expect("tail_rule is always present when idx >= prefix_rules.len()")
             }
         };
 

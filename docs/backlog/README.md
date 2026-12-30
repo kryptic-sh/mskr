@@ -8,6 +8,8 @@ deletes its file and its line.
 
 ## Next
 
+- [150k-token BPE vocabulary micro-benchmarks](150k-vocab-benchmarks.md)
+
 ## Area
 
 Replace this heading with one per area of the project.

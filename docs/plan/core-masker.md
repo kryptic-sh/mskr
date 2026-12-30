@@ -190,7 +190,7 @@ From `infr/crates/infr-llama/src/grammar.rs` and
     `fast_forward`, `try_accept`, `consume_tokens`, `is_accepting`,
     `is_stopped`, `reset`).
 
-### 8. Parity suite, fuzz/property verification, and benchmarks
+### 8. Parity suite, fuzz/property verification, and docs (done)
 
 - `infr` parity test suite (`tests/infr_parity.rs`): Hermes `<tool_call>`,
   Mistral `[TOOL_CALLS]` / `[CALL_ID]` / `[ARGS]`, Harmony `<|channel|>` /
@@ -204,5 +204,8 @@ From `infr/crates/infr-llama/src/grammar.rs` and
   random token sequences that every allowed token is accepted, every disallowed
   token is rejected, and every accepted complete output parses and validates
   against its JSON Schema.
-- Micro-benchmarks measuring compile latency and per-step mask latency on a
-  150k-token BPE vocabulary.
+- `README.md` documentation: overview, quickstart (`TokenTrieBuilder`,
+  `CompiledGrammar::compile`, `Masker::fast_forward` / `compute_mask` /
+  `apply_mask`), supported grammar types, and `tknz` feature flag table.
+  (150k-token BPE micro-benchmarks are tracked in
+  [150k-vocab-benchmarks](../backlog/150k-vocab-benchmarks.md).)
