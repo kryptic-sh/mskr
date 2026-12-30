@@ -109,8 +109,8 @@ impl Default for JsonSchemaOptions {
 /// # Errors
 ///
 /// Returns [`Error::InvalidSchema`], [`Error::UnsupportedKeyword`], [`Error::InvalidRegex`], or
-/// [`Error::BudgetExceeded`] if the schema is invalid, uses unsupported features, or exceeds
-/// `limits`.
+/// [`Error::BudgetExceeded`] if the schema is invalid, unsatisfiable, uses unsupported features,
+/// or exceeds `limits`.
 pub fn compile_json_schema(
     input: &str,
     options: &JsonSchemaOptions,
@@ -125,8 +125,8 @@ pub fn compile_json_schema(
 /// # Errors
 ///
 /// Returns [`Error::InvalidSchema`], [`Error::UnsupportedKeyword`], [`Error::InvalidRegex`], or
-/// [`Error::BudgetExceeded`] if the schema is invalid, uses unsupported features, or exceeds
-/// `limits`.
+/// [`Error::BudgetExceeded`] if the schema is invalid, unsatisfiable, uses unsupported features,
+/// or exceeds `limits`.
 pub fn compile_json_schema_value(
     root: &JsonValue,
     options: &JsonSchemaOptions,
@@ -140,10 +140,11 @@ pub fn compile_json_schema_value(
 ///
 /// # Errors
 ///
-/// Returns [`Error::InvalidRegex`] if `options.whitespace_pattern` or a schema `pattern` is
-/// invalid, [`Error::UnsupportedKeyword`] if a multi-branch [`SchemaNode::OneOf`] is encountered
-/// with `options.coerce_one_of == false`, or [`Error::BudgetExceeded`] if compilation exceeds
-/// `limits`.
+/// Returns [`Error::InvalidSchema`] if the normalized root schema is unsatisfiable
+/// ([`SchemaNode::Never`]), [`Error::InvalidRegex`] if `options.whitespace_pattern` or a schema
+/// `pattern` is invalid, [`Error::UnsupportedKeyword`] if a multi-branch [`SchemaNode::OneOf`] is
+/// encountered with `options.coerce_one_of == false`, or [`Error::BudgetExceeded`] if compilation
+/// exceeds `limits`.
 pub fn compile_schema_ir_to_cfg(
     ir: &SchemaIr,
     options: &JsonSchemaOptions,
@@ -163,8 +164,8 @@ pub fn compile_schema_ir_to_cfg(
 /// # Errors
 ///
 /// Returns [`Error::InvalidSchema`], [`Error::UnsupportedKeyword`], [`Error::InvalidRegex`], or
-/// [`Error::BudgetExceeded`] if the schema is invalid, uses unsupported features, or exceeds
-/// `limits`.
+/// [`Error::BudgetExceeded`] if the schema is invalid, unsatisfiable, uses unsupported features,
+/// or exceeds `limits`.
 pub fn splice_json_schema_into_cfg(
     input: &str,
     cfg: &mut CfgBuilder,
@@ -180,16 +181,35 @@ pub fn splice_json_schema_into_cfg(
 ///
 /// # Errors
 ///
-/// Returns [`Error::InvalidRegex`], [`Error::UnsupportedKeyword`], or [`Error::BudgetExceeded`]
-/// if lowering fails or exceeds `limits`.
+/// Returns [`Error::InvalidSchema`] if the normalized root schema is unsatisfiable
+/// ([`SchemaNode::Never`]), or [`Error::InvalidRegex`], [`Error::UnsupportedKeyword`], or
+/// [`Error::BudgetExceeded`] if lowering fails or exceeds `limits`.
 pub fn splice_schema_ir_into_cfg(
     ir: &SchemaIr,
     cfg: &mut CfgBuilder,
     options: &JsonSchemaOptions,
     limits: Limits,
 ) -> Result<RuleId> {
+    if ir_node_is_never(ir, ir.root()) {
+        return Err(Error::invalid_schema("schema is unsatisfiable"));
+    }
     let mut compiler = SchemaCompiler::new(ir, cfg, options, limits)?;
     compiler.compile()
+}
+
+fn ir_node_is_never(ir: &SchemaIr, mut id: SchemaNodeId) -> bool {
+    let mut steps = 0usize;
+    while steps < ir.len() {
+        match ir.node(id) {
+            SchemaNode::Never => return true,
+            SchemaNode::Ref(next) if *next != id => {
+                id = *next;
+                steps += 1;
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 pub(super) struct StructuralTerminals {
@@ -380,19 +400,8 @@ impl<'a, 'b> SchemaCompiler<'a, 'b> {
         Ok(rule)
     }
 
-    pub(super) fn is_never(&self, mut id: SchemaNodeId) -> bool {
-        let mut steps = 0usize;
-        while steps < self.ir.len() {
-            match self.ir.node(id) {
-                SchemaNode::Never => return true,
-                SchemaNode::Ref(next) if *next != id => {
-                    id = *next;
-                    steps += 1;
-                }
-                _ => return false,
-            }
-        }
-        false
+    pub(super) fn is_never(&self, id: SchemaNodeId) -> bool {
+        ir_node_is_never(self.ir, id)
     }
 
     pub(super) fn any_string_terminal(&mut self) -> Result<TerminalId> {
@@ -907,12 +916,10 @@ mod tests {
         assert!(accepts(&any_cfg, &trie, eos, r#"[1, "a", {"k": [true]}]"#));
         assert!(!accepts(&any_cfg, &trie, eos, "{bad}"));
 
-        let never_cfg = Arc::new(
+        let never_err =
             compile_json_schema("false", &JsonSchemaOptions::default(), Limits::default())
-                .expect("never"),
-        );
-        assert!(!never_cfg.is_rule_productive(never_cfg.start()));
-        assert!(!accepts(&never_cfg, &trie, eos, "null"));
+                .expect_err("unsatisfiable root schema must fail");
+        assert!(matches!(never_err, Error::InvalidSchema { .. }));
 
         let const_cfg = Arc::new(
             compile_json_schema(
@@ -997,14 +1004,14 @@ mod tests {
         assert!(accepts(&unbounded, &trie, eos, "[false, 1, 2, 3]"));
         assert!(!accepts(&unbounded, &trie, eos, "[1, 2]"));
 
-        // Unsatisfiable minItems > maxItems yields unproductive grammar.
+        // Unsatisfiable minItems > maxItems is rejected at compile time.
         let impossible = compile_json_schema(
             r#"{"type": "array", "minItems": 4, "maxItems": 2}"#,
             &JsonSchemaOptions::default(),
             Limits::default(),
         )
-        .expect("impossible array");
-        assert!(!impossible.is_rule_productive(impossible.start()));
+        .expect_err("impossible array must fail");
+        assert!(matches!(impossible, Error::InvalidSchema { .. }));
     }
 
     #[test]
@@ -1159,17 +1166,19 @@ mod tests {
             compile_json_schema(tree_schema, &compact, Limits::default()).expect("recursive"),
         );
 
-        assert!(accepts(&cfg, &trie, eos, r#"{"next":null,"v":4}"#));
+        assert!(accepts(&cfg, &trie, eos, r#"{"v":4,"next":null}"#));
         assert!(accepts(
             &cfg,
             &trie,
             eos,
-            r#"{"next":{"next":null,"v":10},"v":0}"#
+            r#"{"v":0,"next":{"v":10,"next":null}}"#
         ));
+        // Wrong key order violates declaration order ("v" before "next").
+        assert!(!accepts(&cfg, &trie, eos, r#"{"next":null,"v":4}"#));
         // Odd integer violates `multipleOf: 2` from `allOf`.
-        assert!(!accepts(&cfg, &trie, eos, r#"{"next":null,"v":3}"#));
+        assert!(!accepts(&cfg, &trie, eos, r#"{"v":3,"next":null}"#));
         // Compact whitespace forbids spaces around `:`.
-        assert!(!accepts(&cfg, &trie, eos, r#"{"next": null, "v": 4}"#));
+        assert!(!accepts(&cfg, &trie, eos, r#"{"v": 4, "next": null}"#));
 
         // `oneOf` coerces when `coerce_one_of == true` and errors when `false`.
         let one_of_schema = r#"{"oneOf": [{"type": "integer"}, {"type": "string"}]}"#;

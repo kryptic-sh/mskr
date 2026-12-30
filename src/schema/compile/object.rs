@@ -19,12 +19,26 @@ use crate::schema::string::compile_unanchored_pattern_dfa;
 
 impl SchemaCompiler<'_, '_> {
     pub(super) fn lower_object(&mut self, object: &ObjectSchema, rule: RuleId) -> Result<()> {
-        // 1. Collect named property slots in deterministic `BTreeMap` order.
+        // 1. Collect named property slots in schema declaration order (`property_order`),
+        //    falling back to `BTreeMap` order for any keys absent from `property_order`.
         let mut slots: Vec<(RuleId, bool)> = Vec::new();
         let mut req_count = 0usize;
         let mut opt_count = 0usize;
+        let mut ordered_keys: Vec<&str> = Vec::with_capacity(object.properties.len());
+        let mut seen_keys = std::collections::HashSet::with_capacity(object.properties.len());
+        for key in &object.property_order {
+            if object.properties.contains_key(key) && seen_keys.insert(key.as_str()) {
+                ordered_keys.push(key.as_str());
+            }
+        }
+        for key in object.properties.keys() {
+            if seen_keys.insert(key.as_str()) {
+                ordered_keys.push(key.as_str());
+            }
+        }
 
-        for (key, &val_id) in &object.properties {
+        for key in ordered_keys {
+            let val_id = object.properties[key];
             self.consume_fuel(1)?;
             let is_req = object.required.contains(key);
             if self.is_never(val_id) {

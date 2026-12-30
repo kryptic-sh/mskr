@@ -413,3 +413,142 @@ fn adversarial_deep_cyclic_and_budget_limited_schemas_never_overflow_stack() {
         );
     }
 }
+
+#[test]
+fn object_properties_preserve_declaration_order_and_all_of_first_seen_order() {
+    let (trie, eos) = ascii_trie();
+    let compact = CompileOptions::new()
+        .with_json_schema(JsonSchemaOptions::new().with_whitespace_pattern(""));
+
+    let schema = r#"{
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "age": {"type": "integer"}
+        },
+        "required": ["name", "age"]
+    }"#;
+    let compiled = mskr::CompiledGrammar::from_json_schema(schema, Arc::clone(&trie), &compact)
+        .expect("compile declaration-order schema");
+    assert!(accepts_str(&compiled, eos, r#"{"name":"Ada","age":36}"#));
+    assert!(!accepts_str(&compiled, eos, r#"{"age":36,"name":"Ada"}"#));
+
+    // `allOf` preserves left-to-right first-seen declaration order across intersected objects.
+    let all_of_schema = r#"{
+        "allOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "z": {"type": "integer"},
+                    "m": {"type": "integer", "minimum": 0}
+                },
+                "required": ["z", "m"]
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "m": {"maximum": 10},
+                    "a": {"type": "boolean"}
+                },
+                "required": ["a"]
+            }
+        ]
+    }"#;
+    let compiled_all_of =
+        mskr::CompiledGrammar::from_json_schema(all_of_schema, Arc::clone(&trie), &compact)
+            .expect("compile allOf declaration-order schema");
+    assert!(accepts_str(
+        &compiled_all_of,
+        eos,
+        r#"{"z":1,"m":5,"a":true}"#
+    ));
+    assert!(!accepts_str(
+        &compiled_all_of,
+        eos,
+        r#"{"a":true,"m":5,"z":1}"#
+    ));
+    assert!(!accepts_str(
+        &compiled_all_of,
+        eos,
+        r#"{"z":1,"m":11,"a":true}"#
+    ));
+}
+
+#[test]
+fn unsatisfiable_root_schema_is_rejected_at_compile_time_including_inline_lark_json() {
+    let limits = Limits::default();
+    let opts = JsonSchemaOptions::default();
+
+    let (trie, _eos) = ascii_trie();
+    let lark = r#"start: "prefix " %json {"enum": ["a"], "type": "object"}"#;
+    let err = mskr::compile_lark(lark, &trie, &mskr::LarkOptions::default(), limits)
+        .expect_err("unsatisfiable inline %json must fail at compile time");
+    assert!(
+        matches!(err, Error::InvalidSchema { .. }),
+        "expected InvalidSchema, got {err:?}"
+    );
+
+    let err_g = mskr::CompiledGrammar::from_lark(lark, trie, &CompileOptions::new())
+        .expect_err("CompiledGrammar::from_lark must reject unsatisfiable inline %json");
+    assert!(matches!(err_g, Error::InvalidSchema { .. }));
+
+    let unsatisfiable = r#"{"enum": ["a"], "type": "object"}"#;
+    let val = mskr::JsonValue::parse(unsatisfiable, limits).expect("parse");
+    let ir = mskr::build_schema_ir(&val, &opts.to_schema_options(), limits).expect("ir");
+
+    assert!(matches!(
+        mskr::compile_json_schema(unsatisfiable, &opts, limits),
+        Err(Error::InvalidSchema { .. })
+    ));
+    assert!(matches!(
+        mskr::compile_json_schema_value(&val, &opts, limits),
+        Err(Error::InvalidSchema { .. })
+    ));
+    assert!(matches!(
+        mskr::compile_schema_ir_to_cfg(&ir, &opts, limits),
+        Err(Error::InvalidSchema { .. })
+    ));
+    let mut cfg = mskr::CfgBuilder::new(limits);
+    assert!(matches!(
+        mskr::splice_json_schema_into_cfg(unsatisfiable, &mut cfg, &opts, limits),
+        Err(Error::InvalidSchema { .. })
+    ));
+    assert!(matches!(
+        mskr::splice_schema_ir_into_cfg(&ir, &mut cfg, &opts, limits),
+        Err(Error::InvalidSchema { .. })
+    ));
+}
+
+#[test]
+fn deep_250_hop_ref_chain_compiles_cleanly_on_two_mib_thread_stack() {
+    let handle = std::thread::Builder::new()
+        .name("ref-chain-2mib".to_owned())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let (trie, eos) = ascii_trie();
+            let mut schema = String::from(r#"{"$defs":{"#);
+            for i in 0..250 {
+                if i > 0 {
+                    schema.push(',');
+                }
+                if i + 1 < 250 {
+                    let _ = write!(schema, r##""r{i}":{{"$ref":"#/$defs/r{}"}}"##, i + 1);
+                } else {
+                    let _ = write!(schema, r#""r{i}":{{"type":"string"}}"#);
+                }
+            }
+            schema.push_str(r##"},"$ref":"#/$defs/r0"}"##);
+
+            let compiled = mskr::CompiledGrammar::from_json_schema(
+                &schema,
+                Arc::clone(&trie),
+                &CompileOptions::new(),
+            )
+            .expect("250-hop $ref chain must compile without stack overflow");
+            assert!(accepts_str(&compiled, eos, r#""hello""#));
+            assert!(!accepts_str(&compiled, eos, "42"));
+        })
+        .expect("spawn 2 MiB thread");
+
+    handle.join().expect("2 MiB thread must not overflow stack");
+}

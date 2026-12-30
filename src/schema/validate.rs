@@ -4,7 +4,6 @@
 //! [`Limits::max_json_values`], [`Limits::max_schema_depth`], [`Limits::max_refs`], and
 //! [`Limits::max_compile_fuel`].
 
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -12,6 +11,7 @@ use crate::Error;
 use crate::Limits;
 use crate::Result;
 use crate::decimal::Decimal;
+use crate::schema::json::JsonObject;
 use crate::schema::json::JsonValue;
 
 /// Accepted JSON Schema dialects.
@@ -247,7 +247,7 @@ fn collect_schema_positions(
 
 fn validate_schema_object(
     root: &JsonValue,
-    obj: &BTreeMap<String, JsonValue>,
+    obj: &JsonObject,
     is_root: bool,
     dialect: SchemaDialect,
     positions: &HashSet<*const JsonValue>,
@@ -474,7 +474,7 @@ fn decimal_to_usize(d: &Decimal) -> Option<usize> {
     int_part.parse::<usize>().ok()
 }
 
-fn malformed_container(obj: &BTreeMap<String, JsonValue>) -> Option<&str> {
+fn malformed_container(obj: &JsonObject) -> Option<&str> {
     obj.iter().find_map(|(k, v)| {
         let k = k.as_str();
         let ok = if SCHEMA_LIST.contains(&k) {
@@ -490,7 +490,7 @@ fn malformed_container(obj: &BTreeMap<String, JsonValue>) -> Option<&str> {
     })
 }
 
-fn subschemas(obj: &BTreeMap<String, JsonValue>, with_definitions: bool) -> Vec<&JsonValue> {
+fn subschemas(obj: &JsonObject, with_definitions: bool) -> Vec<&JsonValue> {
     let mut out = Vec::new();
     for (k, v) in obj {
         let k = k.as_str();

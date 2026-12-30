@@ -59,6 +59,7 @@ pub use regex::RegexMasker;
 pub use regex::RegexOptions;
 pub use schema::ArraySchema;
 pub use schema::Bound;
+pub use schema::JsonObject;
 pub use schema::JsonSchemaOptions;
 pub use schema::JsonValue;
 pub use schema::NumberBounds;

@@ -89,12 +89,14 @@ pub struct ArraySchema {
 /// Normalized JSON object schema (`properties`, `patternProperties`, `additionalProperties`,
 /// `required`, `minProperties`, `maxProperties`).
 ///
-/// All maps and sets use [`BTreeMap`] / [`BTreeSet`] so lowering and compilation are completely
-/// deterministic.
+/// Property declaration order is preserved in [`Self::property_order`] so compiled grammars emit
+/// keys in the order declared by the schema (and left-to-right across `allOf` intersections).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectSchema {
     /// Named property schemas (already intersected with any matching `pattern_properties`).
     pub properties: BTreeMap<String, SchemaNodeId>,
+    /// Declaration order of keys in `properties` (preserving input JSON Schema order).
+    pub property_order: Vec<String>,
     /// Regex-keyed property schemas for keys not listed in `properties`.
     pub pattern_properties: BTreeMap<String, SchemaNodeId>,
     /// Schema for keys matching neither `properties` nor `pattern_properties` (`Any` by default,

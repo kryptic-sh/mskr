@@ -236,8 +236,8 @@ fn hermes_forced_tool_call_and_response_format_match_infr() {
     }"#;
 
     // 1. Forced tool-call JSON body (prefilled `<tool_call>`).
-    //    `mskr` emits object properties in deterministic `BTreeMap` (lexicographical) key order,
-    //    so `"arguments"` precedes `"name"`.
+    //    `mskr` emits object properties in schema declaration order, so `"name"` precedes
+    //    `"arguments"` (matching standard LLM tool-call payloads).
     let forced = mskr::CompiledGrammar::compile(
         &Grammar::json_schema(call_schema),
         Arc::clone(&vocab.trie),
@@ -247,15 +247,19 @@ fn hermes_forced_tool_call_and_response_format_match_infr() {
 
     for (text, expected) in [
         (
-            r#"{"arguments": {"city": "Oslo"}, "name": "get_weather"}"#,
+            r#"{"name": "get_weather", "arguments": {"city": "Oslo"}}"#,
             true,
         ),
-        (r#"{"arguments": {}, "name": "list"}"#, true),
+        (r#"{"name": "list", "arguments": {}}"#, true),
         (
-            r#"{"arguments": {"town": "Oslo"}, "name": "get_weather"}"#,
+            r#"{"arguments": {"city": "Oslo"}, "name": "get_weather"}"#,
             false,
         ),
-        (r#"{"arguments": {}, "name": "rm_rf"}"#, false),
+        (
+            r#"{"name": "get_weather", "arguments": {"town": "Oslo"}}"#,
+            false,
+        ),
+        (r#"{"name": "rm_rf", "arguments": {}}"#, false),
     ] {
         let mut m = forced.masker().expect("masker");
         assert_eq!(
@@ -285,7 +289,7 @@ fn hermes_forced_tool_call_and_response_format_match_infr() {
         let compiled = mskr::CompiledGrammar::from_lark(&lark, Arc::clone(&vocab.trie), &opts)
             .expect("compile hermes response_format lark");
 
-        let one_call = "<tool_call>\n{\"arguments\": {\"city\": \"Oslo\"}, \"name\": \"get_weather\"}\n</tool_call>";
+        let one_call = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\"}}\n</tool_call>";
         let two_calls = format!("{one_call}\n{one_call}");
 
         let mut m = compiled.masker().expect("masker");
@@ -324,11 +328,11 @@ fn hermes_forced_tool_call_and_response_format_match_infr() {
 
         // Bounded whitespace: 20 spaces ok, 21 spaces rejected.
         let ws20 = format!(
-            "<tool_call>{}{{\"arguments\": {{}}, \"name\": \"list\"}}</tool_call>",
+            "<tool_call>{}{{\"name\": \"list\", \"arguments\": {{}}}}</tool_call>",
             " ".repeat(20)
         );
         let ws21 = format!(
-            "<tool_call>{}{{\"arguments\": {{}}, \"name\": \"list\"}}</tool_call>",
+            "<tool_call>{}{{\"name\": \"list\", \"arguments\": {{}}}}</tool_call>",
             " ".repeat(21)
         );
         m.reset();

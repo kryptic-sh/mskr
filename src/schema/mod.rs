@@ -33,6 +33,7 @@ pub use ir::SchemaIr;
 pub use ir::SchemaNode;
 pub use ir::SchemaNodeId;
 pub use ir::SchemaOptions;
+pub use json::JsonObject;
 pub use json::JsonValue;
 pub use number::Bound;
 pub use number::NumberBounds;

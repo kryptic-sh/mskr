@@ -12,6 +12,7 @@ use crate::Error;
 use crate::Limits;
 use crate::Result;
 use crate::schema::ir::SchemaOptions;
+use crate::schema::json::JsonObject;
 use crate::schema::json::JsonValue;
 use crate::schema::number::NumberConstraint;
 use crate::schema::string::StringConstraint;
@@ -38,9 +39,11 @@ pub(super) struct RawArray {
 #[derive(Debug, Clone)]
 pub(super) struct RawObject {
     pub(super) properties: BTreeMap<String, RawId>,
+    pub(super) property_order: Vec<String>,
     pub(super) pattern_properties: BTreeMap<String, RawId>,
     pub(super) additional_properties: RawId,
     pub(super) required: BTreeSet<String>,
+    pub(super) required_order: Vec<String>,
     pub(super) min_properties: usize,
     pub(super) max_properties: Option<usize>,
 }
@@ -74,7 +77,7 @@ impl RawArena {
     }
 }
 
-/// Lowers a validated [`JsonValue`] schema into an immutable [`RawArena`], returning
+/// Lowers a validated [`JsonValue`] schema iteratively into an immutable [`RawArena`], returning
 /// `(arena, root_id, fuel_used)`.
 pub(super) fn lower_to_raw(
     root: &JsonValue,
@@ -82,7 +85,11 @@ pub(super) fn lower_to_raw(
     limits: Limits,
 ) -> Result<(RawArena, RawId, usize)> {
     let mut builder = RawBuilder::new(root, options, limits);
-    let root_id = builder.lower(root)?;
+    let root_id = builder.reserve(root)?;
+    while let Some((slot, obj)) = builder.pending.pop() {
+        let built = builder.lower_object(obj)?;
+        builder.nodes[slot.index()] = built;
+    }
     let fuel_used = builder.fuel_used;
     Ok((
         RawArena {
@@ -102,6 +109,7 @@ struct RawBuilder<'a> {
     any_id: RawId,
     never_id: RawId,
     memo: HashMap<*const JsonValue, RawId>,
+    pending: Vec<(RawId, &'a JsonObject)>,
 }
 
 impl<'a> RawBuilder<'a> {
@@ -116,6 +124,7 @@ impl<'a> RawBuilder<'a> {
             any_id: RawId(0),
             never_id: RawId(1),
             memo: HashMap::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -138,7 +147,7 @@ impl<'a> RawBuilder<'a> {
         Ok(RawId(id))
     }
 
-    fn lower(&mut self, val: &'a JsonValue) -> Result<RawId> {
+    fn reserve(&mut self, val: &'a JsonValue) -> Result<RawId> {
         self.consume_fuel(1)?;
         let ptr = val as *const JsonValue;
         if let Some(&existing) = self.memo.get(&ptr) {
@@ -149,11 +158,11 @@ impl<'a> RawBuilder<'a> {
             JsonValue::Bool(true) => Ok(self.any_id),
             JsonValue::Bool(false) => Ok(self.never_id),
             JsonValue::Object(obj) => {
-                // Reserve slot before lowering children/targets so cyclic `$ref`s resolve cleanly.
+                // Reserve slot before lowering children/targets so cyclic `$ref`s resolve cleanly
+                // without Rust call-stack recursion.
                 let slot = self.push(RawNode::Any)?;
                 self.memo.insert(ptr, slot);
-                let built = self.lower_object(obj)?;
-                self.nodes[slot.index()] = built;
+                self.pending.push((slot, obj));
                 Ok(slot)
             }
             _ => Err(Error::invalid_schema(
@@ -162,7 +171,7 @@ impl<'a> RawBuilder<'a> {
         }
     }
 
-    fn lower_object(&mut self, obj: &'a BTreeMap<String, JsonValue>) -> Result<RawNode> {
+    fn lower_object(&mut self, obj: &'a JsonObject) -> Result<RawNode> {
         let mut parts: Vec<RawId> = Vec::new();
 
         // 1. `$ref`
@@ -174,14 +183,14 @@ impl<'a> RawBuilder<'a> {
                 .root
                 .pointer(ptr)
                 .ok_or_else(|| Error::invalid_schema("dangling `$ref`"))?;
-            let target_id = self.lower(target)?;
-            parts.push(self.push(RawNode::Ref(target_id))?);
+            let target_id = self.reserve(target)?;
+            parts.push(target_id);
         }
 
         // 2. `allOf`
         if let Some(JsonValue::Array(items)) = obj.get("allOf") {
             for item in items {
-                parts.push(self.lower(item)?);
+                parts.push(self.reserve(item)?);
             }
         }
 
@@ -189,7 +198,7 @@ impl<'a> RawBuilder<'a> {
         if let Some(JsonValue::Array(items)) = obj.get("anyOf") {
             let mut branches = Vec::with_capacity(items.len());
             for item in items {
-                branches.push(self.lower(item)?);
+                branches.push(self.reserve(item)?);
             }
             parts.push(self.push(RawNode::AnyOf(branches))?);
         }
@@ -198,7 +207,7 @@ impl<'a> RawBuilder<'a> {
         if let Some(JsonValue::Array(items)) = obj.get("oneOf") {
             let mut branches = Vec::with_capacity(items.len());
             for item in items {
-                branches.push(self.lower(item)?);
+                branches.push(self.reserve(item)?);
             }
             let node = if self.options.coerce_one_of {
                 RawNode::AnyOf(branches)
@@ -236,15 +245,12 @@ impl<'a> RawBuilder<'a> {
 
         match parts.len() {
             0 => Ok(RawNode::Any),
-            1 => Ok(self.nodes[parts[0].index()].clone()),
+            1 => Ok(RawNode::Ref(parts[0])),
             _ => Ok(RawNode::AllOf(parts)),
         }
     }
 
-    fn lower_local_constraints(
-        &mut self,
-        obj: &'a BTreeMap<String, JsonValue>,
-    ) -> Result<Option<RawNode>> {
+    fn lower_local_constraints(&mut self, obj: &'a JsonObject) -> Result<Option<RawNode>> {
         let has_num = has_any_key(
             obj,
             &[
@@ -322,29 +328,29 @@ impl<'a> RawBuilder<'a> {
         }
     }
 
-    fn extract_array_schema(&mut self, obj: &'a BTreeMap<String, JsonValue>) -> Result<RawArray> {
+    fn extract_array_schema(&mut self, obj: &'a JsonObject) -> Result<RawArray> {
         let mut prefix_items = Vec::new();
         let mut items = self.any_id;
 
         if let Some(JsonValue::Array(prefix)) = obj.get("prefixItems") {
             for elem in prefix {
-                prefix_items.push(self.lower(elem)?);
+                prefix_items.push(self.reserve(elem)?);
             }
             if let Some(tail) = obj.get("items") {
-                items = self.lower(tail)?;
+                items = self.reserve(tail)?;
             }
         } else if let Some(items_val) = obj.get("items") {
             match items_val {
                 JsonValue::Array(tuple_items) => {
                     for elem in tuple_items {
-                        prefix_items.push(self.lower(elem)?);
+                        prefix_items.push(self.reserve(elem)?);
                     }
                     if let Some(add) = obj.get("additionalItems") {
-                        items = self.lower(add)?;
+                        items = self.reserve(add)?;
                     }
                 }
                 single => {
-                    items = self.lower(single)?;
+                    items = self.reserve(single)?;
                 }
             }
         }
@@ -366,31 +372,36 @@ impl<'a> RawBuilder<'a> {
         })
     }
 
-    fn extract_object_schema(&mut self, obj: &'a BTreeMap<String, JsonValue>) -> Result<RawObject> {
+    fn extract_object_schema(&mut self, obj: &'a JsonObject) -> Result<RawObject> {
         let mut properties = BTreeMap::new();
+        let mut property_order = Vec::new();
         if let Some(JsonValue::Object(props)) = obj.get("properties") {
             for (k, v) in props {
-                properties.insert(k.clone(), self.lower(v)?);
+                properties.insert(k.clone(), self.reserve(v)?);
+                property_order.push(k.clone());
             }
         }
 
         let mut pattern_properties = BTreeMap::new();
         if let Some(JsonValue::Object(pprops)) = obj.get("patternProperties") {
             for (pat, v) in pprops {
-                pattern_properties.insert(pat.clone(), self.lower(v)?);
+                pattern_properties.insert(pat.clone(), self.reserve(v)?);
             }
         }
 
         let additional_properties = match obj.get("additionalProperties") {
-            Some(v) => self.lower(v)?,
+            Some(v) => self.reserve(v)?,
             None => self.any_id,
         };
 
         let mut required = BTreeSet::new();
+        let mut required_order = Vec::new();
         if let Some(JsonValue::Array(reqs)) = obj.get("required") {
             for item in reqs {
                 if let Some(s) = item.as_str() {
-                    required.insert(s.to_string());
+                    if required.insert(s.to_string()) {
+                        required_order.push(s.to_string());
+                    }
                 }
             }
         }
@@ -406,23 +417,22 @@ impl<'a> RawBuilder<'a> {
 
         Ok(RawObject {
             properties,
+            property_order,
             pattern_properties,
             additional_properties,
             required,
+            required_order,
             min_properties,
             max_properties,
         })
     }
 }
 
-fn has_any_key(obj: &BTreeMap<String, JsonValue>, keys: &[&str]) -> bool {
+fn has_any_key(obj: &JsonObject, keys: &[&str]) -> bool {
     keys.iter().any(|&k| obj.contains_key(k))
 }
 
-fn extract_number_constraint(
-    obj: &BTreeMap<String, JsonValue>,
-    is_integer: bool,
-) -> Result<NumberConstraint> {
+fn extract_number_constraint(obj: &JsonObject, is_integer: bool) -> Result<NumberConstraint> {
     let mut c = if is_integer {
         NumberConstraint::integer()
     } else {
@@ -451,7 +461,7 @@ fn extract_number_constraint(
     Ok(c)
 }
 
-fn extract_string_constraint(obj: &BTreeMap<String, JsonValue>) -> Result<StringConstraint> {
+fn extract_string_constraint(obj: &JsonObject) -> Result<StringConstraint> {
     let mut c = StringConstraint::new();
     if let Some(v) = obj.get("minLength") {
         c = c.with_min_length(parse_non_negative_usize("minLength", v)?);

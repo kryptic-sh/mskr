@@ -8,6 +8,26 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Breaking
+
+- `JsonValue::Object` now wraps an insertion-ordered `JsonObject` (re-exported
+  at crate root) instead of `BTreeMap<String, JsonValue>` so JSON Schema object
+  properties emit in schema declaration order (and first-seen order across
+  `allOf` intersections) rather than alphabetical order.
+
+### Changed
+
+- Raised `Limits::DEFAULT_MAX_STEP_FUEL` from `100_000` to `4_000_000` to fit
+  150k+ BPE vocabularies out of the box.
+
+### Fixed
+
+- Reject unsatisfiable root schemas (`SchemaNode::Never`) at compile time with
+  `Error::InvalidSchema` across all JSON Schema and inline Lark `%json` entry
+  points.
+- Made `RawBuilder` and `Normalizer` iterative on heap stacks so 250-hop `$ref`
+  chains compile cleanly on a 2 MiB debug thread stack without stack overflow.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added

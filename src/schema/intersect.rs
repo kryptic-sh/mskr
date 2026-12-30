@@ -93,6 +93,69 @@ pub fn build_schema_ir(
     Ok(SchemaIr::new(nodes, root_id))
 }
 
+enum StartResult {
+    Ready(SchemaNodeId),
+    Push(Box<NormFrame>),
+}
+
+enum FrameStep {
+    NeedChild(Vec<RawId>),
+    Done(SchemaNode),
+}
+
+enum ObjectWaiting {
+    Prop(String),
+    Additional,
+    Pattern(String),
+}
+
+enum NormFrame {
+    AnyOf {
+        slot: SchemaNodeId,
+        remaining: Vec<Vec<RawId>>,
+        out: Vec<SchemaNodeId>,
+    },
+    OneOf {
+        slot: SchemaNodeId,
+        remaining: Vec<Vec<RawId>>,
+        out: Vec<SchemaNodeId>,
+    },
+    Array {
+        slot: SchemaNodeId,
+        min_items: usize,
+        max_items: Option<usize>,
+        prefix_tasks: Vec<Vec<RawId>>,
+        prefix_items: Vec<SchemaNodeId>,
+        tail_raws: Option<Vec<RawId>>,
+        waiting_tail: bool,
+    },
+    Object {
+        slot: SchemaNodeId,
+        min_properties: usize,
+        max_properties: Option<usize>,
+        required: BTreeSet<String>,
+        prop_tasks: Vec<(String, Vec<RawId>)>,
+        properties: BTreeMap<String, SchemaNodeId>,
+        property_order: Vec<String>,
+        add_raws: Option<Vec<RawId>>,
+        additional_properties: SchemaNodeId,
+        pat_tasks: Vec<(String, Vec<RawId>)>,
+        pattern_properties: BTreeMap<String, SchemaNodeId>,
+        waiting: Option<ObjectWaiting>,
+    },
+}
+
+impl NormFrame {
+    const fn slot(&self) -> SchemaNodeId {
+        match self {
+            Self::AnyOf { slot, .. }
+            | Self::OneOf { slot, .. }
+            | Self::Array { slot, .. }
+            | Self::Object { slot, .. } => *slot,
+        }
+    }
+}
+
 struct Normalizer<'a> {
     raw: &'a RawArena,
     limits: Limits,
@@ -158,10 +221,10 @@ impl<'a> Normalizer<'a> {
         Ok(!inter.is_empty())
     }
 
-    /// Expands `Ref` and `AllOf` nodes iteratively into a canonical sorted, deduplicated list of
-    /// concrete `RawId`s.
+    /// Expands `Ref` and `AllOf` nodes iteratively into a deterministic, deduplicated list of
+    /// concrete `RawId`s in left-to-right first-seen order.
     fn expand_conjunction(&mut self, seeds: &[RawId]) -> Result<(Vec<RawId>, bool, bool)> {
-        let mut work: Vec<RawId> = seeds.to_vec();
+        let mut work: Vec<RawId> = seeds.iter().rev().copied().collect();
         let mut seen: HashSet<RawId> = HashSet::new();
         let mut concrete: Vec<RawId> = Vec::new();
         let mut saw_never = false;
@@ -186,7 +249,7 @@ impl<'a> Normalizer<'a> {
                     work.push(*target);
                 }
                 RawNode::AllOf(parts) => {
-                    for &p in parts {
+                    for &p in parts.iter().rev() {
                         work.push(p);
                     }
                 }
@@ -200,30 +263,74 @@ impl<'a> Normalizer<'a> {
             return Ok((Vec::new(), true, false));
         }
 
-        concrete.sort_unstable();
-        concrete.dedup();
         let pure_cycle = concrete.is_empty() && saw_cycle_only && !saw_any;
         Ok((concrete, false, pure_cycle))
     }
 
-    /// Normalizes a conjunction of `RawId`s into a single [`SchemaNodeId`], memoizing on the
-    /// canonical expanded conjunction so cyclic `$ref` intersections always terminate.
-    fn normalize_conjunction(&mut self, seeds: &[RawId]) -> Result<SchemaNodeId> {
+    /// Normalizes a conjunction of `RawId`s iteratively into a single [`SchemaNodeId`], memoizing
+    /// on the canonical expanded conjunction so cyclic `$ref` intersections always terminate
+    /// without Rust call-stack recursion.
+    fn normalize_conjunction(&mut self, root_seeds: &[RawId]) -> Result<SchemaNodeId> {
+        let mut stack: Vec<NormFrame> = Vec::new();
+        let root_slot = match self.start_conjunction(root_seeds)? {
+            StartResult::Ready(id) => return Ok(id),
+            StartResult::Push(frame) => {
+                let slot = frame.slot();
+                stack.push(*frame);
+                slot
+            }
+        };
+
+        let mut completed: Option<SchemaNodeId> = None;
+
+        while let Some(frame) = stack.last_mut() {
+            if let Some(child_id) = completed.take() {
+                if let Some(finished_node) = self.deliver_child(frame, child_id) {
+                    let slot = frame.slot();
+                    self.nodes[slot.index()] = finished_node;
+                    stack.pop();
+                    completed = Some(slot);
+                    continue;
+                }
+            }
+
+            match self.step_frame(frame) {
+                FrameStep::NeedChild(seeds) => match self.start_conjunction(&seeds)? {
+                    StartResult::Ready(id) => {
+                        completed = Some(id);
+                    }
+                    StartResult::Push(child_frame) => {
+                        stack.push(*child_frame);
+                    }
+                },
+                FrameStep::Done(node) => {
+                    let slot = frame.slot();
+                    self.nodes[slot.index()] = node;
+                    stack.pop();
+                    completed = Some(slot);
+                }
+            }
+        }
+
+        Ok(root_slot)
+    }
+
+    fn start_conjunction(&mut self, seeds: &[RawId]) -> Result<StartResult> {
         let (concrete, is_never, pure_cycle) = self.expand_conjunction(seeds)?;
         if is_never {
-            return Ok(self.never_id);
+            return Ok(StartResult::Ready(self.never_id));
         }
         if pure_cycle {
             let slot = self.push(SchemaNode::Never)?;
             self.nodes[slot.index()] = SchemaNode::Ref(slot);
-            return Ok(slot);
+            return Ok(StartResult::Ready(slot));
         }
         if concrete.is_empty() {
-            return Ok(self.any_id);
+            return Ok(StartResult::Ready(self.any_id));
         }
 
         if let Some(&cached) = self.conj_memo.get(&concrete) {
-            return Ok(cached);
+            return Ok(StartResult::Ready(cached));
         }
 
         // Initialize the reserved slot to a self-ref `Ref(slot)` (never `Any` or `Never`) so
@@ -232,12 +339,172 @@ impl<'a> Normalizer<'a> {
         self.nodes[slot.index()] = SchemaNode::Ref(slot);
         self.conj_memo.insert(concrete.clone(), slot);
 
-        let result_node = self.intersect_concrete(&concrete)?;
-        self.nodes[slot.index()] = result_node;
-        Ok(slot)
+        self.start_concrete(slot, &concrete)
     }
 
-    fn intersect_concrete(&mut self, concrete: &[RawId]) -> Result<SchemaNode> {
+    fn deliver_child(&self, frame: &mut NormFrame, child_id: SchemaNodeId) -> Option<SchemaNode> {
+        match frame {
+            NormFrame::AnyOf { out, .. } => {
+                self.push_any_of_branch(out, child_id);
+                None
+            }
+            NormFrame::OneOf { out, .. } => {
+                if !self.is_never(child_id) {
+                    out.push(child_id);
+                }
+                None
+            }
+            NormFrame::Array {
+                min_items,
+                max_items,
+                prefix_tasks,
+                prefix_items,
+                tail_raws,
+                waiting_tail,
+                ..
+            } => {
+                if *waiting_tail {
+                    if self.is_never(child_id) {
+                        let cap = prefix_items.len();
+                        *max_items = Some(max_items.map_or(cap, |m| m.min(cap)));
+                    }
+                    if let Some(max) = *max_items {
+                        if max < *min_items {
+                            return Some(SchemaNode::Never);
+                        }
+                    }
+                    Some(SchemaNode::Array(ArraySchema {
+                        prefix_items: std::mem::take(prefix_items),
+                        items: child_id,
+                        min_items: *min_items,
+                        max_items: *max_items,
+                    }))
+                } else if self.is_never(child_id) {
+                    let idx = prefix_items.len();
+                    *max_items = Some(max_items.map_or(idx, |m| m.min(idx)));
+                    prefix_tasks.clear();
+                    *tail_raws = None;
+                    if let Some(max) = *max_items {
+                        if max < *min_items {
+                            return Some(SchemaNode::Never);
+                        }
+                    }
+                    Some(SchemaNode::Array(ArraySchema {
+                        prefix_items: std::mem::take(prefix_items),
+                        items: self.never_id,
+                        min_items: *min_items,
+                        max_items: *max_items,
+                    }))
+                } else {
+                    prefix_items.push(child_id);
+                    None
+                }
+            }
+            NormFrame::Object {
+                required,
+                properties,
+                property_order,
+                additional_properties,
+                pattern_properties,
+                waiting,
+                ..
+            } => {
+                match waiting.take() {
+                    Some(ObjectWaiting::Prop(key)) => {
+                        if self.is_never(child_id) && required.contains(&key) {
+                            return Some(SchemaNode::Never);
+                        }
+                        properties.insert(key.clone(), child_id);
+                        property_order.push(key);
+                    }
+                    Some(ObjectWaiting::Additional) => {
+                        *additional_properties = child_id;
+                    }
+                    Some(ObjectWaiting::Pattern(pat)) => {
+                        pattern_properties.insert(pat, child_id);
+                    }
+                    None => {}
+                }
+                None
+            }
+        }
+    }
+
+    fn step_frame(&self, frame: &mut NormFrame) -> FrameStep {
+        match frame {
+            NormFrame::AnyOf { remaining, out, .. } => {
+                if let Some(seeds) = remaining.pop() {
+                    FrameStep::NeedChild(seeds)
+                } else {
+                    FrameStep::Done(self.collapse_any_of(std::mem::take(out)))
+                }
+            }
+            NormFrame::OneOf { remaining, out, .. } => {
+                if let Some(seeds) = remaining.pop() {
+                    FrameStep::NeedChild(seeds)
+                } else {
+                    let out = std::mem::take(out);
+                    FrameStep::Done(match out.len() {
+                        0 => SchemaNode::Never,
+                        1 => SchemaNode::Ref(out[0]),
+                        _ => SchemaNode::OneOf(out),
+                    })
+                }
+            }
+            NormFrame::Array {
+                prefix_tasks,
+                tail_raws,
+                waiting_tail,
+                ..
+            } => {
+                if let Some(seeds) = prefix_tasks.pop() {
+                    FrameStep::NeedChild(seeds)
+                } else if let Some(tail) = tail_raws.take() {
+                    *waiting_tail = true;
+                    FrameStep::NeedChild(tail)
+                } else {
+                    FrameStep::Done(SchemaNode::Never)
+                }
+            }
+            NormFrame::Object {
+                min_properties,
+                max_properties,
+                required,
+                prop_tasks,
+                properties,
+                property_order,
+                add_raws,
+                additional_properties,
+                pat_tasks,
+                pattern_properties,
+                waiting,
+                ..
+            } => {
+                if let Some((key, seeds)) = prop_tasks.pop() {
+                    *waiting = Some(ObjectWaiting::Prop(key));
+                    FrameStep::NeedChild(seeds)
+                } else if let Some(seeds) = add_raws.take() {
+                    *waiting = Some(ObjectWaiting::Additional);
+                    FrameStep::NeedChild(seeds)
+                } else if let Some((pat, seeds)) = pat_tasks.pop() {
+                    *waiting = Some(ObjectWaiting::Pattern(pat));
+                    FrameStep::NeedChild(seeds)
+                } else {
+                    FrameStep::Done(SchemaNode::Object(ObjectSchema {
+                        properties: std::mem::take(properties),
+                        property_order: std::mem::take(property_order),
+                        pattern_properties: std::mem::take(pattern_properties),
+                        additional_properties: *additional_properties,
+                        required: std::mem::take(required),
+                        min_properties: *min_properties,
+                        max_properties: *max_properties,
+                    }))
+                }
+            }
+        }
+    }
+
+    fn start_concrete(&mut self, slot: SchemaNodeId, concrete: &[RawId]) -> Result<StartResult> {
         self.consume_fuel(1)?;
 
         // 1. Distribute over `AnyOf` first.
@@ -253,14 +520,20 @@ impl<'a> Normalizer<'a> {
                 .enumerate()
                 .filter_map(|(i, &id)| (i != pos).then_some(id))
                 .collect();
-            let mut out = Vec::new();
-            for &b in branches {
-                let mut combined = rest.clone();
-                combined.push(b);
-                let child = self.normalize_conjunction(&combined)?;
-                self.push_any_of_branch(&mut out, child);
-            }
-            return Ok(self.collapse_any_of(out));
+            let remaining = branches
+                .iter()
+                .rev()
+                .map(|&b| {
+                    let mut combined = rest.clone();
+                    combined.push(b);
+                    combined
+                })
+                .collect();
+            return Ok(StartResult::Push(Box::new(NormFrame::AnyOf {
+                slot,
+                remaining,
+                out: Vec::new(),
+            })));
         }
 
         // 2. Distribute over `OneOf` (when `coerce_one_of` is `false`).
@@ -278,20 +551,20 @@ impl<'a> Normalizer<'a> {
                 .enumerate()
                 .filter_map(|(i, &id)| (i != pos).then_some(id))
                 .collect();
-            let mut out = Vec::new();
-            for &b in branches {
-                let mut combined = rest.clone();
-                combined.push(b);
-                let child = self.normalize_conjunction(&combined)?;
-                if !self.is_never(child) {
-                    out.push(child);
-                }
-            }
-            return Ok(match out.len() {
-                0 => SchemaNode::Never,
-                1 => SchemaNode::Ref(out[0]),
-                _ => SchemaNode::OneOf(out),
-            });
+            let remaining = branches
+                .iter()
+                .rev()
+                .map(|&b| {
+                    let mut combined = rest.clone();
+                    combined.push(b);
+                    combined
+                })
+                .collect();
+            return Ok(StartResult::Push(Box::new(NormFrame::OneOf {
+                slot,
+                remaining,
+                out: Vec::new(),
+            })));
         }
 
         // 3. Handle `Const` / `Enum` by validating candidate values directly against `RawArena`.
@@ -322,39 +595,53 @@ impl<'a> Normalizer<'a> {
                     surviving.push(val);
                 }
             }
-            return Ok(match surviving.len() {
+            let node = match surviving.len() {
                 0 => SchemaNode::Never,
                 1 => SchemaNode::Const(surviving.remove(0)),
                 _ => SchemaNode::Enum(surviving),
-            });
+            };
+            self.nodes[slot.index()] = node;
+            return Ok(StartResult::Ready(slot));
         }
 
         // 4. All remaining nodes are typed primitives or containers.
         match self.raw.node(concrete[0]) {
             RawNode::Null => {
-                if concrete
+                let node = if concrete
                     .iter()
                     .all(|&id| matches!(self.raw.node(id), RawNode::Null))
                 {
-                    Ok(SchemaNode::Null)
+                    SchemaNode::Null
                 } else {
-                    Ok(SchemaNode::Never)
-                }
+                    SchemaNode::Never
+                };
+                self.nodes[slot.index()] = node;
+                Ok(StartResult::Ready(slot))
             }
             RawNode::Bool => {
-                if concrete
+                let node = if concrete
                     .iter()
                     .all(|&id| matches!(self.raw.node(id), RawNode::Bool))
                 {
-                    Ok(SchemaNode::Bool)
+                    SchemaNode::Bool
                 } else {
-                    Ok(SchemaNode::Never)
-                }
+                    SchemaNode::Never
+                };
+                self.nodes[slot.index()] = node;
+                Ok(StartResult::Ready(slot))
             }
-            RawNode::Integer(_) | RawNode::Number(_) => self.intersect_numbers(concrete),
-            RawNode::String(_) => self.intersect_strings(concrete),
-            RawNode::Array(_) => self.intersect_arrays(concrete),
-            RawNode::Object(_) => self.intersect_objects(concrete),
+            RawNode::Integer(_) | RawNode::Number(_) => {
+                let node = self.intersect_numbers(concrete)?;
+                self.nodes[slot.index()] = node;
+                Ok(StartResult::Ready(slot))
+            }
+            RawNode::String(_) => {
+                let node = self.intersect_strings(concrete)?;
+                self.nodes[slot.index()] = node;
+                Ok(StartResult::Ready(slot))
+            }
+            RawNode::Array(_) => self.start_intersect_arrays(slot, concrete),
+            RawNode::Object(_) => self.start_intersect_objects(slot, concrete),
             RawNode::Any
             | RawNode::Never
             | RawNode::Const(_)
@@ -440,20 +727,26 @@ impl<'a> Normalizer<'a> {
         }
     }
 
-    fn intersect_arrays(&mut self, concrete: &[RawId]) -> Result<SchemaNode> {
+    fn start_intersect_arrays(
+        &mut self,
+        slot: SchemaNodeId,
+        concrete: &[RawId],
+    ) -> Result<StartResult> {
         let mut arrays: Vec<&RawArray> = Vec::with_capacity(concrete.len());
         for &id in concrete {
             let RawNode::Array(a) = self.raw.node(id) else {
-                return Ok(SchemaNode::Never);
+                self.nodes[slot.index()] = SchemaNode::Never;
+                return Ok(StartResult::Ready(slot));
             };
             arrays.push(a);
         }
 
         let min_items = arrays.iter().map(|a| a.min_items).max().unwrap_or(0);
-        let mut max_items = arrays.iter().filter_map(|a| a.max_items).min();
+        let max_items = arrays.iter().filter_map(|a| a.max_items).min();
         if let Some(max) = max_items {
             if max < min_items {
-                return Ok(SchemaNode::Never);
+                self.nodes[slot.index()] = SchemaNode::Never;
+                return Ok(StartResult::Ready(slot));
             }
         }
 
@@ -462,54 +755,38 @@ impl<'a> Normalizer<'a> {
             .map(|a| a.prefix_items.len())
             .max()
             .unwrap_or(0);
-        let mut prefix_items = Vec::with_capacity(max_prefix_len);
-        let mut truncated = false;
+        let prefix_tasks: Vec<Vec<RawId>> = (0..max_prefix_len)
+            .rev()
+            .map(|idx| {
+                arrays
+                    .iter()
+                    .map(|a| a.prefix_items.get(idx).copied().unwrap_or(a.items))
+                    .collect()
+            })
+            .collect();
+        let tail_raws: Vec<RawId> = arrays.iter().map(|a| a.items).collect();
 
-        for idx in 0..max_prefix_len {
-            let elem_raws: Vec<RawId> = arrays
-                .iter()
-                .map(|a| a.prefix_items.get(idx).copied().unwrap_or(a.items))
-                .collect();
-            let elem_id = self.normalize_conjunction(&elem_raws)?;
-            if self.is_never(elem_id) {
-                max_items = Some(max_items.map_or(idx, |m| m.min(idx)));
-                truncated = true;
-                break;
-            }
-            prefix_items.push(elem_id);
-        }
-
-        let tail = if truncated {
-            self.never_id
-        } else {
-            let tail_raws: Vec<RawId> = arrays.iter().map(|a| a.items).collect();
-            let tail_id = self.normalize_conjunction(&tail_raws)?;
-            if self.is_never(tail_id) {
-                let cap = prefix_items.len();
-                max_items = Some(max_items.map_or(cap, |m| m.min(cap)));
-            }
-            tail_id
-        };
-
-        if let Some(max) = max_items {
-            if max < min_items {
-                return Ok(SchemaNode::Never);
-            }
-        }
-
-        Ok(SchemaNode::Array(ArraySchema {
-            prefix_items,
-            items: tail,
+        Ok(StartResult::Push(Box::new(NormFrame::Array {
+            slot,
             min_items,
             max_items,
-        }))
+            prefix_tasks,
+            prefix_items: Vec::with_capacity(max_prefix_len),
+            tail_raws: Some(tail_raws),
+            waiting_tail: false,
+        })))
     }
 
-    fn intersect_objects(&mut self, concrete: &[RawId]) -> Result<SchemaNode> {
+    fn start_intersect_objects(
+        &mut self,
+        slot: SchemaNodeId,
+        concrete: &[RawId],
+    ) -> Result<StartResult> {
         let mut objects: Vec<&RawObject> = Vec::with_capacity(concrete.len());
         for &id in concrete {
             let RawNode::Object(o) = self.raw.node(id) else {
-                return Ok(SchemaNode::Never);
+                self.nodes[slot.index()] = SchemaNode::Never;
+                return Ok(StartResult::Ready(slot));
             };
             objects.push(o);
         }
@@ -526,23 +803,32 @@ impl<'a> Normalizer<'a> {
 
         if let Some(max) = max_properties {
             if max < min_properties || required.len() > max {
-                return Ok(SchemaNode::Never);
+                self.nodes[slot.index()] = SchemaNode::Never;
+                return Ok(StartResult::Ready(slot));
             }
         }
 
-        // Collect all named property keys AND all `required` keys so every required key's exact
-        // intersected schema is retained in `properties` (never computed and discarded).
-        let mut all_prop_keys: BTreeSet<String> = BTreeSet::new();
+        // Collect all named property keys AND all `required` keys in deterministic first-seen
+        // declaration order (left-to-right across intersected objects) so every required key's
+        // exact intersected schema is retained in `properties` and declaration order is preserved.
+        let mut seen_prop_keys: HashSet<String> = HashSet::new();
+        let mut all_prop_keys: Vec<String> = Vec::new();
         for o in &objects {
-            for k in o.properties.keys() {
-                all_prop_keys.insert(k.clone());
+            for k in &o.property_order {
+                if seen_prop_keys.insert(k.clone()) {
+                    all_prop_keys.push(k.clone());
+                }
             }
         }
-        for req in &required {
-            all_prop_keys.insert(req.clone());
+        for o in &objects {
+            for req in &o.required_order {
+                if seen_prop_keys.insert(req.clone()) {
+                    all_prop_keys.push(req.clone());
+                }
+            }
         }
 
-        let mut properties = BTreeMap::new();
+        let mut prop_tasks: Vec<(String, Vec<RawId>)> = Vec::with_capacity(all_prop_keys.len());
         for key in all_prop_keys {
             let mut key_raws = Vec::new();
             for o in &objects {
@@ -561,16 +847,11 @@ impl<'a> Normalizer<'a> {
                     key_raws.push(o.additional_properties);
                 }
             }
-            let merged_id = self.normalize_conjunction(&key_raws)?;
-            if self.is_never(merged_id) && required.contains(&key) {
-                return Ok(SchemaNode::Never);
-            }
-            properties.insert(key, merged_id);
+            prop_tasks.push((key, key_raws));
         }
+        prop_tasks.reverse();
 
-        // Intersect `additionalProperties` across all objects.
         let add_raws: Vec<RawId> = objects.iter().map(|o| o.additional_properties).collect();
-        let additional_properties = self.normalize_conjunction(&add_raws)?;
 
         // Merge `patternProperties` soundly across all intersected objects.
         let mut all_patterns: BTreeSet<String> = BTreeSet::new();
@@ -579,7 +860,7 @@ impl<'a> Normalizer<'a> {
                 all_patterns.insert(p.clone());
             }
         }
-        let mut pattern_properties = BTreeMap::new();
+        let mut pat_tasks: Vec<(String, Vec<RawId>)> = Vec::with_capacity(all_patterns.len());
         for pat in all_patterns {
             let mut pat_raws = Vec::new();
             for o in &objects {
@@ -615,18 +896,24 @@ impl<'a> Normalizer<'a> {
                 }
                 pat_raws.push(o.additional_properties);
             }
-            let merged_id = self.normalize_conjunction(&pat_raws)?;
-            pattern_properties.insert(pat, merged_id);
+            pat_tasks.push((pat, pat_raws));
         }
+        pat_tasks.reverse();
 
-        Ok(SchemaNode::Object(ObjectSchema {
-            properties,
-            pattern_properties,
-            additional_properties,
-            required,
+        Ok(StartResult::Push(Box::new(NormFrame::Object {
+            slot,
             min_properties,
             max_properties,
-        }))
+            required,
+            prop_tasks,
+            properties: BTreeMap::new(),
+            property_order: Vec::new(),
+            add_raws: Some(add_raws),
+            additional_properties: self.any_id,
+            pat_tasks,
+            pattern_properties: BTreeMap::new(),
+            waiting: None,
+        })))
     }
 
     fn is_never(&self, mut id: SchemaNodeId) -> bool {
@@ -645,13 +932,26 @@ impl<'a> Normalizer<'a> {
     }
 
     /// Evaluates whether a concrete [`JsonValue`] satisfies `raw_id` in the immutable [`RawArena`].
-    fn value_matches_raw(&mut self, val: &JsonValue, raw_id: RawId, depth: usize) -> Result<bool> {
-        self.consume_fuel(1)?;
-        if depth > self.limits.max_schema_depth {
-            return Err(Error::budget_exceeded(
-                "max_schema_depth",
-                self.limits.max_schema_depth,
-            ));
+    fn value_matches_raw(
+        &mut self,
+        val: &JsonValue,
+        mut raw_id: RawId,
+        mut depth: usize,
+    ) -> Result<bool> {
+        loop {
+            self.consume_fuel(1)?;
+            if depth > self.limits.max_schema_depth {
+                return Err(Error::budget_exceeded(
+                    "max_schema_depth",
+                    self.limits.max_schema_depth,
+                ));
+            }
+            if let RawNode::Ref(target) = self.raw.node(raw_id) {
+                raw_id = *target;
+                depth += 1;
+                continue;
+            }
+            break;
         }
 
         match self.raw.node(raw_id) {
@@ -760,7 +1060,7 @@ impl<'a> Normalizer<'a> {
                 }
                 Ok(true)
             }
-            RawNode::Ref(target) => self.value_matches_raw(val, *target, depth + 1),
+            RawNode::Ref(_) => unreachable!("dereferenced iteratively above"),
         }
     }
 

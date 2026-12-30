@@ -26,7 +26,7 @@ impl Limits {
     /// Default value for [`Self::max_compile_fuel`].
     pub const DEFAULT_MAX_COMPILE_FUEL: usize = 1_000_000;
     /// Default value for [`Self::max_step_fuel`].
-    pub const DEFAULT_MAX_STEP_FUEL: usize = 100_000;
+    pub const DEFAULT_MAX_STEP_FUEL: usize = 4_000_000;
     /// Default value for [`Self::max_dfa_states`].
     pub const DEFAULT_MAX_DFA_STATES: usize = 65_536;
     /// Default value for [`Self::max_schema_depth`].

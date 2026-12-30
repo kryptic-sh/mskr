@@ -1,11 +1,12 @@
 //! Iterative RFC 8259 JSON parser, exact value representation, and RFC 6901 JSON Pointer resolver.
 //!
 //! [`JsonValue`] stores numbers as exact [`Decimal`] values rather than `f64`, preserving
-//! arbitrary-precision bounds and `multipleOf` steps, and stores objects in [`BTreeMap`] for
-//! deterministic iteration order.
+//! arbitrary-precision bounds and `multipleOf` steps, and stores objects in [`JsonObject`] to
+//! preserve key declaration order.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
+use std::ops::Index;
 use std::str::FromStr;
 
 use crate::Error;
@@ -14,10 +15,150 @@ use crate::Result;
 use crate::decimal::Decimal;
 use crate::schema::string::encode_json_string_literal;
 
+/// Insertion-ordered JSON object mapping string keys to [`JsonValue`]s.
+///
+/// Preserves the declaration order of keys as parsed from JSON input while providing O(1) key
+/// lookups. Equality ([`PartialEq`] / [`Eq`]) compares key-value pairs independent of key order,
+/// matching RFC 8259 / JSON Schema value equality.
+#[derive(Debug, Clone, Default)]
+pub struct JsonObject {
+    entries: Vec<(String, JsonValue)>,
+    index: HashMap<String, usize>,
+}
+
+impl JsonObject {
+    /// Creates an empty [`JsonObject`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates an empty [`JsonObject`] with space preallocated for at least `capacity` entries.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+            index: HashMap::with_capacity(capacity),
+        }
+    }
+
+    /// Returns the number of key-value pairs in the object.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if the object contains no key-value pairs.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Inserts a key-value pair, preserving the original key position if `key` already exists.
+    ///
+    /// Returns the previous value if `key` was already present.
+    pub fn insert(&mut self, key: String, value: JsonValue) -> Option<JsonValue> {
+        if let Some(&idx) = self.index.get(&key) {
+            Some(std::mem::replace(&mut self.entries[idx].1, value))
+        } else {
+            let idx = self.entries.len();
+            self.index.insert(key.clone(), idx);
+            self.entries.push((key, value));
+            None
+        }
+    }
+
+    /// Returns a reference to the value corresponding to `key`, if present.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+        self.index.get(key).map(|&idx| &self.entries[idx].1)
+    }
+
+    /// Returns `true` if the object contains `key`.
+    #[must_use]
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.index.contains_key(key)
+    }
+
+    /// Iterates over `(&String, &JsonValue)` pairs in declaration order.
+    pub fn iter(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (&String, &JsonValue)> + ExactSizeIterator {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+
+    /// Iterates over keys in declaration order.
+    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &String> + ExactSizeIterator {
+        self.entries.iter().map(|(k, _)| k)
+    }
+
+    /// Iterates over values in declaration order.
+    pub fn values(&self) -> impl DoubleEndedIterator<Item = &JsonValue> + ExactSizeIterator {
+        self.entries.iter().map(|(_, v)| v)
+    }
+
+    /// Consumes the object and iterates over its values in declaration order.
+    pub fn into_values(self) -> impl DoubleEndedIterator<Item = JsonValue> + ExactSizeIterator {
+        self.entries.into_iter().map(|(_, v)| v)
+    }
+}
+
+impl PartialEq for JsonObject {
+    fn eq(&self, other: &Self) -> bool {
+        if self.entries.len() != other.entries.len() {
+            return false;
+        }
+        self.entries
+            .iter()
+            .all(|(k, v)| other.get(k).is_some_and(|ov| ov == v))
+    }
+}
+
+impl Eq for JsonObject {}
+
+impl Index<&str> for JsonObject {
+    type Output = JsonValue;
+
+    fn index(&self, key: &str) -> &Self::Output {
+        self.get(key).expect("no entry found for key")
+    }
+}
+
+impl IntoIterator for JsonObject {
+    type Item = (String, JsonValue);
+    type IntoIter = std::vec::IntoIter<(String, JsonValue)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a JsonObject {
+    type Item = (&'a String, &'a JsonValue);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (String, JsonValue)>,
+        fn(&'a (String, JsonValue)) -> (&'a String, &'a JsonValue),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+}
+
+impl FromIterator<(String, JsonValue)> for JsonObject {
+    fn from_iter<T: IntoIterator<Item = (String, JsonValue)>>(iter: T) -> Self {
+        let mut obj = Self::new();
+        for (k, v) in iter {
+            obj.insert(k, v);
+        }
+        obj
+    }
+}
+
 /// Exact, deterministic RFC 8259 JSON value.
 ///
-/// Object keys are stored in a [`BTreeMap`] for deterministic ordering and numbers are stored as
-/// exact arbitrary-precision [`Decimal`] values.
+/// Object keys are stored in a [`JsonObject`] preserving declaration order and numbers are stored
+/// as exact arbitrary-precision [`Decimal`] values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonValue {
     /// JSON `null`.
@@ -30,8 +171,8 @@ pub enum JsonValue {
     String(String),
     /// Ordered JSON array.
     Array(Vec<Self>),
-    /// Deterministic JSON object mapping keys to values.
-    Object(BTreeMap<String, Self>),
+    /// Insertion-ordered JSON object mapping keys to values.
+    Object(JsonObject),
 }
 
 impl JsonValue {
@@ -119,7 +260,7 @@ impl JsonValue {
 
     /// Returns the object map if `self` is [`Self::Object`].
     #[must_use]
-    pub const fn as_object(&self) -> Option<&BTreeMap<String, Self>> {
+    pub const fn as_object(&self) -> Option<&JsonObject> {
         match self {
             Self::Object(map) => Some(map),
             _ => None,
@@ -272,7 +413,7 @@ fn parse_rfc6901_array_index(segment: &str) -> Option<usize> {
 enum OpenContainer {
     Array(Vec<JsonValue>),
     Object {
-        map: BTreeMap<String, JsonValue>,
+        map: JsonObject,
         pending_key: Option<String>,
     },
 }
@@ -371,7 +512,7 @@ impl<'a> JsonParser<'a> {
                             }
                             self.pos += 1;
                             stack.push(OpenContainer::Object {
-                                map: BTreeMap::new(),
+                                map: JsonObject::new(),
                                 pending_key: None,
                             });
                             state = ParserState::ObjectKeyOrEnd;
@@ -827,12 +968,61 @@ mod tests {
     }
 
     #[test]
+    fn json_object_preserves_declaration_order_overwrites_in_place_and_compares_order_independently()
+     {
+        let limits = Limits::new();
+
+        // Duplicate key uses last-wins value while preserving first-seen key position.
+        let parsed = JsonValue::parse(r#"{"z": 1, "a": 2, "z": 3, "m": 4}"#, limits).unwrap();
+        let obj = parsed.as_object().expect("object");
+        let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["z", "a", "m"]);
+        assert_eq!(obj["z"], JsonValue::Number(Decimal::from_i64(3)));
+        assert_eq!(obj["a"], JsonValue::Number(Decimal::from_i64(2)));
+        assert_eq!(obj["m"], JsonValue::Number(Decimal::from_i64(4)));
+        assert_eq!(parsed.to_json_string(), r#"{"z":3,"a":2,"m":4}"#);
+
+        // Direct `insert` overwrite returns previous value and preserves position.
+        let mut manual = JsonObject::new();
+        assert_eq!(
+            manual.insert("first".to_owned(), JsonValue::Bool(true)),
+            None
+        );
+        assert_eq!(
+            manual.insert("second".to_owned(), JsonValue::Bool(false)),
+            None
+        );
+        assert_eq!(
+            manual.insert("first".to_owned(), JsonValue::Null),
+            Some(JsonValue::Bool(true))
+        );
+        let manual_keys: Vec<&str> = manual.keys().map(String::as_str).collect();
+        assert_eq!(manual_keys, vec!["first", "second"]);
+        assert_eq!(manual["first"], JsonValue::Null);
+
+        // Equality is order-independent (RFC 8259 / JSON Schema value semantics).
+        let a = JsonValue::parse(r#"{"name": "Ada", "age": 36}"#, limits).unwrap();
+        let b = JsonValue::parse(r#"{"age": 36, "name": "Ada"}"#, limits).unwrap();
+        let c = JsonValue::parse(r#"{"name": "Ada", "age": 37}"#, limits).unwrap();
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
     fn deeply_nested_json_value_drops_iteratively_without_stack_overflow() {
-        let mut v = JsonValue::Null;
+        let mut arr = JsonValue::Null;
         for _ in 0..50_000 {
-            v = JsonValue::Array(vec![v]);
+            arr = JsonValue::Array(vec![arr]);
         }
-        drop(v);
+        drop(arr);
+
+        let mut obj = JsonValue::Null;
+        for _ in 0..50_000 {
+            let mut map = JsonObject::new();
+            map.insert("nested".to_owned(), obj);
+            obj = JsonValue::Object(map);
+        }
+        drop(obj);
     }
 
     #[test]
