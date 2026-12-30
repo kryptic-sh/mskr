@@ -10,6 +10,10 @@ and this project adheres to
 
 ### Added
 
+- Iterative byte-level Earley CFG engine (`Cfg`, `CfgBuilder`, `EarleyParser`)
+  with Aycock–Horspool nullability, Leo right-recursion optimization,
+  cross-terminal BPE lexer-trie masking (`CfgMasker`), and DP-covered
+  deterministic `fast_forward_tokens` under `Limits` budgets.
 - Pure-Rust byte-level regular expression engine (`ByteDfa`, `DfaStateId`,
   `RegexOptions`) with iterative AST parsing, exact UTF-8 scalar-to-byte-range
   compilation, co-accessible dead-state collapsing, deterministic forced-prefix
