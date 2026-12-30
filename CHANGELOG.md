@@ -8,12 +8,17 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Breaking
 
 - `JsonValue::Object` now wraps an insertion-ordered `JsonObject` (re-exported
-  at crate root) instead of `BTreeMap<String, JsonValue>` so JSON Schema object
-  properties emit in schema declaration order (and first-seen order across
-  `allOf` intersections) rather than alphabetical order.
+  at crate root) instead of `BTreeMap<String, JsonValue>`, and
+  `JsonValue::as_object` now returns `Option<&JsonObject>`, preserving schema
+  declaration order for JSON object keys.
+- `ObjectSchema` adds a public `property_order: Vec<String>` field so JSON
+  Schema object properties emit in schema declaration order (and first-seen
+  order across `allOf` intersections) rather than alphabetical order.
 
 ### Changed
 
@@ -25,8 +30,9 @@ and this project adheres to
 - Reject unsatisfiable root schemas (`SchemaNode::Never`) at compile time with
   `Error::InvalidSchema` across all JSON Schema and inline Lark `%json` entry
   points.
-- Made `RawBuilder` and `Normalizer` iterative on heap stacks so 250-hop `$ref`
-  chains compile cleanly on a 2 MiB debug thread stack without stack overflow.
+- Made schema IR lowering and normalization (`compile_schema_ir` /
+  `build_schema_ir`) iterative on heap stacks so 250-hop `$ref` chains compile
+  cleanly on a 2 MiB debug thread stack without stack overflow.
 
 ## [0.1.0] - 2026-12-30
 
@@ -89,7 +95,8 @@ and this project adheres to
 
 - Initial crate scaffold reserving `mskr` on crates.io.
 
-[Unreleased]: https://github.com/kryptic-sh/mskr/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/mskr/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kryptic-sh/mskr/compare/v0.1.0...v0.2.0
 [0.1.0]:
   https://github.com/kryptic-sh/mskr/compare/8d5770204c0a973d06e757f44dced18ca3973a1a...v0.1.0
 [0.0.0]:
