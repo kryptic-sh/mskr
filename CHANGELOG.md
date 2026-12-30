@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-30
+
 ### Added
 
 - Integration parity, schema edge-case, and randomized soundness test suites
@@ -29,11 +31,11 @@ and this project adheres to
   (`compile_schema_ir`, `build_schema_ir`, post-intersection
   `default_number_bounds`, exact numeric + multi-pattern string intersections).
 - Exact arbitrary-precision base-10 decimal arithmetic (`Decimal`), DFA product
-  intersection/union/JSON-string lifting (`ByteDfa::intersect`, `union`,
-  `lift_to_json_string`), exact numeric range and `multipleOf` DFA compilation
-  (`NumberConstraint`, `NumberBounds`, `compile_number_dfa`), and JSON string
-  length/pattern/format DFA compilation (`StringConstraint`, `StringFormat`,
-  `compile_string_dfa`) under `Limits` budgets.
+  intersection/union (`ByteDfa::intersect`, `union`) and JSON-string lifting,
+  exact numeric range and `multipleOf` DFA compilation (`NumberConstraint`,
+  `NumberBounds`, `compile_number_dfa`), and JSON string length/pattern/format
+  DFA compilation (`StringConstraint`, `StringFormat`, `compile_string_dfa`)
+  under `Limits` budgets.
 - Iterative Lark grammar lexer, parser (`LarkGrammar`, `LarkOptions`), and `Cfg`
   compiler (`compile_lark`, `compile_lark_with_json_hook`) supporting EBNF
   grouping and quantifiers, string/regex terminals, `<name>` and `<[id]>`
@@ -66,3 +68,9 @@ and this project adheres to
 ### Added
 
 - Initial crate scaffold reserving `mskr` on crates.io.
+
+[Unreleased]: https://github.com/kryptic-sh/mskr/compare/v0.1.0...HEAD
+[0.1.0]:
+  https://github.com/kryptic-sh/mskr/compare/8d5770204c0a973d06e757f44dced18ca3973a1a...v0.1.0
+[0.0.0]:
+  https://github.com/kryptic-sh/mskr/commit/8d5770204c0a973d06e757f44dced18ca3973a1a
