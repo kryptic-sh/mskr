@@ -105,21 +105,21 @@ From `infr/crates/infr-llama/src/grammar.rs` and
   state with dead-state subtree pruning, proving exact `compute_mask` ↔
   `advance_token` parity on byte and BPE vocabularies.
 
-### 3. Iterative Earley CFG engine and fast-forward tokens
+### 3. Iterative Earley CFG engine and fast-forward tokens (done)
 
-- Grammar IR (`src/cfg/ir.rs`): rules, productions, terminals (literal bytes,
-  regex DFA IDs, special token IDs), precomputed nullable sets, and
-  FIRST-terminal bitsets.
+- Grammar IR (`src/cfg/grammar.rs`): rules, productions, terminals (literal
+  bytes, regex DFA IDs, special token IDs), precomputed Aycock–Horspool nullable
+  sets, and productivity filtering under `Limits::max_compile_fuel`.
 - Iterative Earley parser with Leo right-recursion optimization
-  (`src/cfg/earley.rs`): byte- and token-level stepping across multi-token and
-  cross-terminal BPE boundaries (e.g., a single token `": "` or `"}, "` crossing
-  terminal boundaries), with `Limits::max_step_fuel` metering.
-- Combined lexer-trie masking (`src/cfg/mask.rs`): computes the exact set of
+  (`src/cfg/earley.rs`): byte- and special-token-level stepping across
+  multi-token and cross-terminal BPE boundaries (e.g., a single token `": "` or
+  `"}, "` crossing terminal boundaries), with `Limits::max_step_fuel` metering.
+- Combined lexer-trie masking (`src/cfg/masker.rs`): computes the exact set of
   allowed normal and special tokens at the current Earley state, plus EOS
   allowance strictly when `is_accepting()`.
-- Deterministic fast-forward (`fast_forward(max_tokens)`): extracts forced
-  special tokens or maximal forced byte prefixes from the active Earley + DFA
-  frontier and greedily matches longest valid tokens in `TokenTrie`.
+- Deterministic fast-forward (`fast_forward_tokens(max_tokens)`): extracts
+  forced special tokens or maximal forced byte prefixes from the active Earley +
+  DFA frontier and greedily matches longest valid tokens in `TokenTrie`.
 
 ### 4. Lark grammar parser
 

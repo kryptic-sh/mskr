@@ -40,6 +40,17 @@ impl DfaStateId {
     }
 }
 
+/// Classification of live outgoing byte transitions from a [`ByteDfa`] state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveBytes {
+    /// No byte transitions to a non-dead state.
+    None,
+    /// Exactly one byte transitions to a non-dead state.
+    Single(u8),
+    /// Two or more distinct bytes transition to non-dead states.
+    Multiple,
+}
+
 /// Immutable, `Send + Sync` byte-level DFA compiled from a regular expression.
 ///
 /// Transitions operate directly on raw UTF-8 bytes (`u8`) using compressed byte equivalence
@@ -70,6 +81,89 @@ impl ByteDfa {
         let mut nfa_builder = NfaBuilder::new(limits, parse_fuel);
         let nfa = nfa_builder.build(&ast)?;
         determinize(&nfa, limits, nfa_builder.fuel_used)
+    }
+
+    /// Builds a minimal [`ByteDfa`] matching the exact byte sequence `bytes`.
+    ///
+    /// Works for empty byte slices (`b""`) and arbitrary raw bytes without regex parsing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BudgetExceeded`] if `bytes.len() + 2` exceeds `limits.max_dfa_states` or
+    /// `bytes.len()` exceeds `limits.max_compile_fuel`.
+    pub fn from_literal(bytes: &[u8], limits: Limits) -> Result<Self> {
+        let state_count = bytes.len().saturating_add(2);
+        if state_count > limits.max_dfa_states || u32::try_from(state_count).is_err() {
+            return Err(Error::budget_exceeded(
+                "max_dfa_states",
+                limits.max_dfa_states,
+            ));
+        }
+        if bytes.len() > limits.max_compile_fuel {
+            return Err(Error::budget_exceeded(
+                "max_compile_fuel",
+                limits.max_compile_fuel,
+            ));
+        }
+
+        let mut present = [false; 256];
+        for &b in bytes {
+            present[usize::from(b)] = true;
+        }
+
+        let mut byte_classes = [0u8; 256];
+        let mut class_rep = Vec::new();
+        let mut class_size = Vec::new();
+
+        // Class 0 is reserved for all bytes not appearing in `bytes` (if any).
+        let mut other_count: u16 = 0;
+        let mut other_rep: u8 = 0;
+        let mut has_other = false;
+        for (b, &is_present) in present.iter().enumerate() {
+            if !is_present {
+                if !has_other {
+                    other_rep = b as u8;
+                    has_other = true;
+                }
+                other_count += 1;
+            }
+        }
+        if has_other {
+            class_rep.push(other_rep);
+            class_size.push(other_count);
+        }
+
+        for (b, &is_present) in present.iter().enumerate() {
+            if is_present {
+                let class_idx = class_rep.len() as u8;
+                byte_classes[b] = class_idx;
+                class_rep.push(b as u8);
+                class_size.push(1);
+            }
+        }
+
+        let num_classes = class_rep.len();
+        let mut transitions = vec![DfaStateId::DEAD; state_count * num_classes];
+        for (idx, &b) in bytes.iter().enumerate() {
+            let src = idx + 1;
+            let dst = DfaStateId((idx + 2) as u32);
+            let class = usize::from(byte_classes[usize::from(b)]);
+            transitions[src * num_classes + class] = dst;
+        }
+
+        let mut accepting = vec![false; state_count];
+        accepting[bytes.len() + 1] = true;
+
+        Ok(Self {
+            byte_classes,
+            class_rep,
+            class_size,
+            num_classes,
+            transitions,
+            accepting,
+            start: DfaStateId(1),
+            state_count,
+        })
     }
 
     /// Returns the initial state of this DFA.
@@ -132,6 +226,30 @@ impl ByteDfa {
         self.is_accepting(self.step_bytes(self.start, bytes))
     }
 
+    /// Classifies how many distinct bytes transition out of `state` to a non-dead state.
+    #[must_use]
+    pub fn live_bytes(&self, state: DfaStateId) -> LiveBytes {
+        if self.is_dead(state) {
+            return LiveBytes::None;
+        }
+        let base = state.0 as usize * self.num_classes;
+        let row = &self.transitions[base..base + self.num_classes];
+        let mut unique: Option<u8> = None;
+        for (class_idx, &target) in row.iter().enumerate() {
+            if target.is_dead() {
+                continue;
+            }
+            if unique.is_some() || self.class_size[class_idx] != 1 {
+                return LiveBytes::Multiple;
+            }
+            unique = Some(self.class_rep[class_idx]);
+        }
+        match unique {
+            Some(byte) => LiveBytes::Single(byte),
+            None => LiveBytes::None,
+        }
+    }
+
     /// Extracts up to `max_len` deterministically forced bytes starting from `state`.
     ///
     /// Stops as soon as `state` is dead, accepting (EOS is also allowed), has zero or multiple
@@ -143,28 +261,11 @@ impl ByteDfa {
             if self.is_dead(state) || self.is_accepting(state) {
                 break;
             }
-            let base = state.0 as usize * self.num_classes;
-            let row = &self.transitions[base..base + self.num_classes];
-            let mut unique: Option<(usize, DfaStateId)> = None;
-            let mut ambiguous = false;
-            for (class_idx, &target) in row.iter().enumerate() {
-                if target.is_dead() {
-                    continue;
-                }
-                if unique.is_some() || self.class_size[class_idx] != 1 {
-                    ambiguous = true;
-                    break;
-                }
-                unique = Some((class_idx, target));
-            }
-            if ambiguous {
-                break;
-            }
-            let Some((class_idx, next)) = unique else {
+            let LiveBytes::Single(byte) = self.live_bytes(state) else {
                 break;
             };
-            out.push(self.class_rep[class_idx]);
-            state = next;
+            out.push(byte);
+            state = self.step(state, byte);
         }
         out
     }
@@ -1058,5 +1159,23 @@ mod tests {
                 limit
             } if limit == limits.max_compile_fuel
         ));
+    }
+
+    #[test]
+    fn from_literal_handles_empty_raw_and_full_byte_alphabet() {
+        let empty = ByteDfa::from_literal(b"", Limits::default()).expect("empty literal");
+        assert!(empty.is_match(b""));
+        assert!(!empty.is_match(b"a"));
+        assert_eq!(empty.live_bytes(empty.start()), LiveBytes::None);
+
+        let raw = ByteDfa::from_literal(&[0xFF, 0x00, 0x41], Limits::default()).expect("raw");
+        assert!(raw.is_match(&[0xFF, 0x00, 0x41]));
+        assert!(!raw.is_match(&[0xFF, 0x00]));
+        assert_eq!(raw.forced_prefix(raw.start(), 8), vec![0xFF, 0x00, 0x41]);
+
+        let all_bytes: Vec<u8> = (0u8..=255u8).collect();
+        let full = ByteDfa::from_literal(&all_bytes, Limits::default()).expect("all 256 bytes");
+        assert!(full.is_match(&all_bytes));
+        assert!(!full.is_match(&all_bytes[..255]));
     }
 }

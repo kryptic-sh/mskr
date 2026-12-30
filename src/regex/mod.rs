@@ -11,6 +11,7 @@ mod utf8;
 
 pub use dfa::ByteDfa;
 pub use dfa::DfaStateId;
+pub use dfa::LiveBytes;
 pub use masker::RegexMasker;
 pub use masker::compute_mask_for_state;
 

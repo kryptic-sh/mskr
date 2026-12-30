@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod cfg;
 mod error;
 mod limits;
 mod mask;
@@ -18,6 +19,15 @@ mod trie;
 /// Vocabulary token identifier matching GGUF and HuggingFace `tokenizer.json` ID spaces.
 pub type TokenId = u32;
 
+pub use cfg::Cfg;
+pub use cfg::CfgBuilder;
+pub use cfg::CfgMasker;
+pub use cfg::EarleyParser;
+pub use cfg::Production;
+pub use cfg::ProductionId;
+pub use cfg::RuleId;
+pub use cfg::Symbol;
+pub use cfg::TerminalId;
 pub use error::Error;
 pub use error::Result;
 pub use limits::Limits;
@@ -25,6 +35,7 @@ pub use mask::AllowedIter;
 pub use mask::TokenMask;
 pub use regex::ByteDfa;
 pub use regex::DfaStateId;
+pub use regex::LiveBytes;
 pub use regex::RegexMasker;
 pub use regex::RegexOptions;
 pub use trie::PrefixMatches;
