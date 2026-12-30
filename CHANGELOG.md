@@ -10,6 +10,13 @@ and this project adheres to
 
 ### Added
 
+- Pure-Rust byte-level regular expression engine (`ByteDfa`, `DfaStateId`,
+  `RegexOptions`) with iterative AST parsing, exact UTF-8 scalar-to-byte-range
+  compilation, co-accessible dead-state collapsing, deterministic forced-prefix
+  extraction, and `Limits` fuel/state budgeting.
+- `RegexMasker` and `compute_mask_for_state` for pruned DFS masking of
+  `TokenTrie` vocabularies against `ByteDfa` states, including multi-byte UTF-8
+  characters split across BPE tokens.
 - Core `TokenId`, typed `Error`/`Result`, and `Limits` compile/step resource
   budgets.
 - Bitset `TokenMask` with fail-closed `apply_logits` tail masking for padded
