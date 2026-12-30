@@ -1,7 +1,34 @@
 //! Pure-Rust constrained decoding and grammar-guided token masking for LLMs.
 //!
-//! `mskr` is under active development. This `0.0.0` release reserves the crate
-//! name on crates.io ahead of the initial implementation.
+//! `mskr` builds a [`TokenTrie`] over a model's vocabulary (directly from raw token bytes or
+//! optionally from `tknz::Tokenizer` via `TokenTrie::from_tknz` under the `tknz` feature),
+//! computes [`TokenMask`] bitsets, and applies them fail-closed to padded logit slices.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+mod error;
+mod limits;
+mod mask;
+#[cfg(feature = "tknz")]
+mod tknz_bridge;
+mod trie;
+
+/// Vocabulary token identifier matching GGUF and HuggingFace `tokenizer.json` ID spaces.
+pub type TokenId = u32;
+
+pub use error::Error;
+pub use error::Result;
+pub use limits::Limits;
+pub use mask::AllowedIter;
+pub use mask::TokenMask;
+pub use trie::PrefixMatches;
+pub use trie::TokenEntry;
+pub use trie::TokenTrie;
+pub use trie::TokenTrieBuilder;
+pub use trie::TraversalAction;
+pub use trie::TrieBfs;
+pub use trie::TrieDfs;
+pub use trie::TrieEdge;
+pub use trie::TrieNodeId;
+pub use trie::TrieStep;

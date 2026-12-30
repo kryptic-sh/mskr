@@ -13,6 +13,13 @@ categories = ["text-processing", "parsing"]
 # Repository tooling: CI, plans and agent rules. The crate's code and tests never read them.
 exclude = ["/.github/", "/docs/", "/AGENTS.md", "/.cargo/", "/.git-blame-ignore-revs"]
 
+[features]
+default = []
+tknz = ["dep:tknz"]
+
+[dependencies]
+tknz = { version = "0.1", optional = true }
+
 [lints.clippy]
 or_fun_call = "deny"
 unused_peekable = "deny"

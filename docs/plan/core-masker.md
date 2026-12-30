@@ -68,7 +68,7 @@ From `infr/crates/infr-llama/src/grammar.rs` and
 
 ## Slices
 
-### 1. Core types, errors, `TokenMask`, and `TokenTrie`
+### 1. Core types, errors, `TokenMask`, and `TokenTrie` (done)
 
 - Typed `Error` and `Result` (`src/error.rs`) implementing `std::error::Error`
   with `source()`: `InvalidVocab`, `InvalidRegex`, `InvalidLark`,
@@ -80,9 +80,8 @@ From `infr/crates/infr-llama/src/grammar.rs` and
 - `TokenMask` (`src/mask.rs`): compact `Vec<u64>` bitset over `vocab_size` with
   `allow`, `disallow`, `clear`, `allow_all`, `is_allowed`, `count_allowed`,
   `single_allowed`, `iter_allowed`, and
-  `apply_to_logits(&self, logits: &mut [f32])` (fail-closed: masks both
-  disallowed IDs in `0..vocab_size` and any padding tail
-  `logits[vocab_size..]`).
+  `apply_logits(&self, logits: &mut [f32])` (fail-closed: masks both disallowed
+  IDs in `0..vocab_size` and any padding tail `logits[vocab_size..]`).
 - `TokenTrie` and `TokenTrieBuilder` (`src/trie.rs`): `Send + Sync` compact
   byte-prefix trie over normal tokens, special-token name ↔ ID tables,
   validated/deduplicated `eos_ids`, optional `bos`/`pad`/`unk`/`eot` IDs, and
