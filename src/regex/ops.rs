@@ -9,6 +9,31 @@ use crate::Result;
 use crate::regex::dfa::ByteDfa;
 use crate::regex::dfa::DfaStateId;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProductOp {
+    Intersect,
+    Union,
+    Difference,
+}
+
+impl ProductOp {
+    const fn combine_accepting(self, a: bool, b: bool) -> bool {
+        match self {
+            Self::Intersect => a && b,
+            Self::Union => a || b,
+            Self::Difference => a && !b,
+        }
+    }
+
+    const fn is_dead_pair(self, a: u32, b: u32) -> bool {
+        match self {
+            Self::Intersect => a == 0 || b == 0,
+            Self::Union => a == 0 && b == 0,
+            Self::Difference => a == 0,
+        }
+    }
+}
+
 impl ByteDfa {
     /// Builds a canonical, co-accessible [`ByteDfa`] from a raw dense transition table.
     ///
@@ -195,7 +220,7 @@ impl ByteDfa {
         if self.is_empty() || other.is_empty() {
             return Ok(Self::empty());
         }
-        self.product(other, false, limits)
+        self.product(other, ProductOp::Intersect, limits)
     }
 
     /// Computes the exact language union `L(self) ∪ L(other)` via product construction.
@@ -213,10 +238,28 @@ impl ByteDfa {
         if other.is_empty() {
             return Ok(self.clone());
         }
-        self.product(other, true, limits)
+        self.product(other, ProductOp::Union, limits)
     }
 
-    fn product(&self, other: &Self, is_union: bool, limits: Limits) -> Result<Self> {
+    /// Computes the exact language difference `L(self) \ L(other)` via product construction.
+    ///
+    /// Enforces `limits.max_dfa_states` and `limits.max_compile_fuel`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BudgetExceeded`] if the product automaton exceeds `limits.max_dfa_states`
+    /// or `limits.max_compile_fuel`.
+    pub fn difference(&self, other: &Self, limits: Limits) -> Result<Self> {
+        if self.is_empty() {
+            return Ok(Self::empty());
+        }
+        if other.is_empty() {
+            return Ok(self.clone());
+        }
+        self.product(other, ProductOp::Difference, limits)
+    }
+
+    fn product(&self, other: &Self, op: ProductOp, limits: Limits) -> Result<Self> {
         // Build refined byte classes over pairs `(self_class, other_class)`.
         let mut pair_to_class: HashMap<(u8, u8), u8> = HashMap::new();
         let mut byte_classes = [0u8; 256];
@@ -251,11 +294,10 @@ impl ByteDfa {
                 limits.max_dfa_states,
             ));
         }
-        let start_acc = if is_union {
-            self.is_accepting(self.start) || other.is_accepting(other.start)
-        } else {
-            self.is_accepting(self.start) && other.is_accepting(other.start)
-        };
+        let start_acc = op.combine_accepting(
+            self.is_accepting(self.start),
+            other.is_accepting(other.start),
+        );
         pairs.push(start_pair);
         raw_accepting.push(start_acc);
         raw_transitions.resize(2 * num_classes, 0);
@@ -279,11 +321,7 @@ impl ByteDfa {
                 let n_a = self.step(DfaStateId(s_a), rep).as_u32();
                 let n_b = other.step(DfaStateId(s_b), rep).as_u32();
 
-                let is_dead_pair = if is_union {
-                    n_a == 0 && n_b == 0
-                } else {
-                    n_a == 0 || n_b == 0
-                };
+                let is_dead_pair = op.is_dead_pair(n_a, n_b);
 
                 let target = if is_dead_pair {
                     0u32
@@ -300,11 +338,10 @@ impl ByteDfa {
                     let new_id_u32 = u32::try_from(new_id).map_err(|_| {
                         Error::budget_exceeded("max_dfa_states", limits.max_dfa_states)
                     })?;
-                    let acc = if is_union {
-                        self.is_accepting(DfaStateId(n_a)) || other.is_accepting(DfaStateId(n_b))
-                    } else {
-                        self.is_accepting(DfaStateId(n_a)) && other.is_accepting(DfaStateId(n_b))
-                    };
+                    let acc = op.combine_accepting(
+                        self.is_accepting(DfaStateId(n_a)),
+                        other.is_accepting(DfaStateId(n_b)),
+                    );
                     pairs.push((n_a, n_b));
                     raw_accepting.push(acc);
                     raw_transitions.resize((new_id + 1) * num_classes, 0);
@@ -653,6 +690,25 @@ mod tests {
         assert!(json.is_match(br#""a\u000Ab\"c\\d""#));
         assert!(!json.is_match(b"\"a\nb\\\"c\\\\d\""));
         assert!(!json.is_match(br#"a\nb\"c\\d"#));
+    }
+
+    #[test]
+    fn dfa_difference_subtracts_excluded_language_exactly() {
+        let limits = Limits::new();
+        let all = ByteDfa::compile("[a-z]+", RegexOptions::new(), limits).unwrap();
+        let excluded = ByteDfa::compile("foo|bar", RegexOptions::new(), limits).unwrap();
+        let diff = all.difference(&excluded, limits).unwrap();
+
+        assert!(diff.is_match(b"baz"));
+        assert!(diff.is_match(b"foobar"));
+        assert!(diff.is_match(b"fo"));
+        assert!(!diff.is_match(b"foo"));
+        assert!(!diff.is_match(b"bar"));
+        assert!(!diff.is_match(b"123"));
+
+        // Subtracting a superset yields empty.
+        let empty = excluded.difference(&all, limits).unwrap();
+        assert!(empty.is_empty());
     }
 
     #[test]

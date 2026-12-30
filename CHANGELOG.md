@@ -10,6 +10,15 @@ and this project adheres to
 
 ### Added
 
+- Iterative JSON Schema IR → CFG compiler (`compile_json_schema`,
+  `compile_json_schema_value`, `compile_schema_ir_to_cfg`,
+  `splice_json_schema_into_cfg`, `JsonSchemaOptions`, `ByteDfa::difference`
+  exclusion for `patternProperties`/`additionalProperties`, `minProperties`/
+  `maxProperties` suffix DP) wired into Lark's inline `%json` hook.
+- High-level `Grammar` (`Regex`, `Lark`, `JsonSchema`), `CompileOptions`,
+  `Send + Sync` `CompiledGrammar`, and `Send` `Masker` facade (`compute_mask`,
+  `apply_mask`, `fast_forward`, `try_accept`, `consume_tokens`, `is_accepting`,
+  `is_stopped`, `reset`), plus `RegexMasker::fast_forward_tokens`.
 - Iterative RFC 8259 JSON parser (`JsonValue`, RFC 6901 JSON Pointer, iterative
   `Drop`), JSON Schema dialect/shape validator (`validate_schema`, returning
   `Error::UnsupportedKeyword` on refused keywords/dialects), arena-allocated

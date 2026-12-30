@@ -173,14 +173,15 @@ From `infr/crates/infr-llama/src/grammar.rs` and
   memoization, exact numeric interval + `lcm` intersection, and
   post-intersection application of optional default number bounds.
 
-### 7. JSON Schema → CFG compiler and public `CompiledGrammar` / `Masker` API
+### 7. JSON Schema → CFG compiler and public `CompiledGrammar` / `Masker` API (done)
 
-- Iterative IR → CFG compiler (`src/schema/compile.rs`): lowers normalized
-  schema IR into CFG rules with configurable `JsonSchemaOptions`
-  (`whitespace_pattern`, `coerce_one_of`, `default_number_bounds`), handling
-  required/optional properties, `additionalProperties`, `patternProperties`,
-  `minProperties`/`maxProperties`, `prefixItems`/`items`/`additionalItems`,
-  `minItems`/`maxItems`, and recursive `$defs`.
+- Iterative IR → CFG compiler (`src/schema/compile/mod.rs` and
+  `src/schema/compile/object.rs`): lowers normalized schema IR into CFG rules
+  with configurable `JsonSchemaOptions` (`whitespace_pattern`, `coerce_one_of`,
+  `default_number_bounds`), handling required/optional properties,
+  `additionalProperties`, `patternProperties`, `minProperties`/`maxProperties`,
+  `prefixItems`/`items`/`additionalItems`, `minItems`/`maxItems`, and recursive
+  `$defs`.
 - Public facade (`src/lib.rs`, `src/grammar.rs`, `src/masker.rs`):
   - `Grammar` enum (`Regex`, `Lark`, `JsonSchema`) and `CompileOptions`.
   - `CompiledGrammar` (`Send + Sync`, compiled once against `Arc<TokenTrie>`).

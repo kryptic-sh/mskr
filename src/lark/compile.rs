@@ -20,23 +20,28 @@ use crate::lark::parse::RuleKind;
 use crate::lark::parse::RuleModifier;
 use crate::lark::parse::parse_with_fuel;
 use crate::regex::RegexOptions;
+use crate::schema::JsonSchemaOptions;
+use crate::schema::splice_json_schema_into_cfg;
 
-/// Parses and compiles a Lark grammar string into a [`Cfg`], failing on inline `%json`
-/// directives unless [`compile_lark_with_json_hook`] is used.
+/// Parses and compiles a Lark grammar string into a [`Cfg`], lowering any inline `%json <schema>`
+/// directives with default [`JsonSchemaOptions`].
+///
+/// Use [`compile_lark_with_json_hook`] to customize JSON Schema compilation options or intercept
+/// `%json` directives.
 ///
 /// # Errors
 ///
-/// Returns [`Error::InvalidLark`] if the grammar is malformed, missing the entry rule,
-/// references an undefined rule or unknown special token, or contains `%json` without a hook;
-/// [`Error::InvalidRegex`] if a `/regex/` terminal is malformed; or [`Error::BudgetExceeded`]
-/// if compilation exceeds `limits`.
+/// Returns [`Error::InvalidLark`] if the grammar is malformed, missing the entry rule, or
+/// references an undefined rule or unknown special token; [`Error::InvalidRegex`] if a `/regex/`
+/// terminal is malformed; [`Error::InvalidSchema`] or [`Error::UnsupportedKeyword`] if an inline
+/// `%json` schema is invalid; or [`Error::BudgetExceeded`] if compilation exceeds `limits`.
 pub fn compile_lark(
     input: &str,
     trie: &TokenTrie,
     options: &LarkOptions,
     limits: Limits,
 ) -> Result<Cfg> {
-    compile_lark_with_json_hook(input, trie, options, limits, no_json_hook)
+    compile_lark_with_json_hook(input, trie, options, limits, default_json_hook)
 }
 
 /// Parses and compiles a Lark grammar string into a [`Cfg`], delegating any inline
@@ -65,16 +70,17 @@ where
 }
 
 impl LarkGrammar {
-    /// Compiles this parsed [`LarkGrammar`] into a [`Cfg`] against `trie`.
+    /// Compiles this parsed [`LarkGrammar`] into a [`Cfg`] against `trie`, lowering any inline
+    /// `%json <schema>` directives with default [`JsonSchemaOptions`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidLark`] if the grammar is missing the entry rule, references an
-    /// undefined rule or unknown special token, or contains `%json` without a hook;
-    /// [`Error::InvalidRegex`] if a `/regex/` terminal is malformed; or [`Error::BudgetExceeded`]
-    /// if compilation exceeds `limits`.
+    /// Returns [`Error::InvalidLark`] if the grammar is missing the entry rule or references an
+    /// undefined rule or unknown special token; [`Error::InvalidRegex`] if a `/regex/` terminal is
+    /// malformed; [`Error::InvalidSchema`] or [`Error::UnsupportedKeyword`] if an inline `%json`
+    /// schema is invalid; or [`Error::BudgetExceeded`] if compilation exceeds `limits`.
     pub fn compile(&self, trie: &TokenTrie, options: &LarkOptions, limits: Limits) -> Result<Cfg> {
-        self.compile_with_json_hook(trie, options, limits, no_json_hook)
+        self.compile_with_json_hook(trie, options, limits, default_json_hook)
     }
 
     /// Compiles this parsed [`LarkGrammar`] into a [`Cfg`] against `trie`, delegating any
@@ -99,15 +105,8 @@ impl LarkGrammar {
     }
 }
 
-fn no_json_hook(raw_json: &str, _cfg: &mut CfgBuilder, _limits: Limits) -> Result<RuleId> {
-    let mut preview_len = raw_json.len().min(64);
-    while !raw_json.is_char_boundary(preview_len) {
-        preview_len -= 1;
-    }
-    let preview = &raw_json[..preview_len];
-    Err(Error::invalid_lark(format!(
-        "inline `%json` directive requires a JSON Schema compiler hook (saw `{preview}`)"
-    )))
+fn default_json_hook(raw_json: &str, cfg: &mut CfgBuilder, limits: Limits) -> Result<RuleId> {
+    splice_json_schema_into_cfg(raw_json, cfg, &JsonSchemaOptions::default(), limits)
 }
 
 fn compile_grammar_inner<F>(
@@ -918,14 +917,37 @@ mod tests {
         .expect_err("normal token id rejected as special");
         assert!(matches!(bad_special_id_normal, Error::InvalidLark { .. }));
 
-        let no_json = compile_lark(
-            "start: %json {\"type\":\"object\"}",
+        let inline_json_cfg = Arc::new(
+            compile_lark(
+                r#"start: %json {"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}"#,
+                &trie,
+                &LarkOptions::default(),
+                Limits::default(),
+            )
+            .expect("inline %json compiles out of the box"),
+        );
+        let (_, eos) = byte_trie_with_specials(&["<ok>"]);
+        let mut json_masker =
+            CfgMasker::new(inline_json_cfg, Arc::clone(&trie), Limits::default()).expect("masker");
+        assert!(accepts_sequence(
+            &mut json_masker,
+            &encode_bytes_only(br#"{"n": 42}"#),
+            eos
+        ));
+        assert!(!accepts_sequence(
+            &mut json_masker,
+            &encode_bytes_only(br#"{"n": "nope"}"#),
+            eos
+        ));
+
+        let bad_inline_json = compile_lark(
+            "start: %json {\"type\":\"bogus\"}",
             &trie,
             &LarkOptions::default(),
             Limits::default(),
         )
-        .expect_err("%json without hook fails");
-        assert!(matches!(no_json, Error::InvalidLark { .. }));
+        .expect_err("invalid inline %json schema fails");
+        assert!(matches!(bad_inline_json, Error::InvalidSchema { .. }));
 
         let bad_regex = compile_lark(
             "start: /(unclosed/",

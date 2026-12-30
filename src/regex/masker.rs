@@ -8,6 +8,7 @@ use crate::TokenId;
 use crate::TokenMask;
 use crate::TokenTrie;
 use crate::TraversalAction;
+use crate::cfg::cover_forced_bytes;
 use crate::regex::ByteDfa;
 use crate::regex::DfaStateId;
 
@@ -198,6 +199,53 @@ impl RegexMasker {
             return Vec::new();
         }
         self.dfa.forced_prefix(self.state, max_len)
+    }
+
+    /// Greedily emits up to `max_tokens` deterministically forced [`TokenId`]s covering the
+    /// DFA's forced byte prefix and advances the masker through them.
+    ///
+    /// Stops cleanly before any accepting state (where EOS is also valid) or branching point.
+    pub fn fast_forward_tokens(&mut self, max_tokens: usize) -> Vec<TokenId> {
+        let mut emitted = Vec::new();
+        while emitted.len() < max_tokens {
+            if self.stopped || self.dfa.is_dead(self.state) || self.dfa.is_accepting(self.state) {
+                break;
+            }
+            let remaining_tokens = max_tokens - emitted.len();
+            let max_token_len = self.trie.max_token_len().max(1);
+            let max_bytes = remaining_tokens
+                .saturating_add(1)
+                .saturating_mul(max_token_len);
+            let forced = self.dfa.forced_prefix(self.state, max_bytes);
+            if forced.is_empty() {
+                break;
+            }
+            let capped = forced.len() == max_bytes;
+            let cover = cover_forced_bytes(&self.trie, &forced, capped);
+            if cover.is_empty() {
+                break;
+            }
+            let mut offset = 0usize;
+            let mut matched_any = false;
+            for (len, tok) in cover {
+                if emitted.len() >= max_tokens {
+                    break;
+                }
+                if !self.advance_bytes(&forced[offset..offset + len]) {
+                    break;
+                }
+                emitted.push(tok);
+                offset += len;
+                matched_any = true;
+                if self.dfa.is_accepting(self.state) || self.dfa.is_dead(self.state) {
+                    break;
+                }
+            }
+            if !matched_any {
+                break;
+            }
+        }
+        emitted
     }
 }
 

@@ -19,3 +19,4 @@ pub use grammar::RuleId;
 pub use grammar::Symbol;
 pub use grammar::TerminalId;
 pub use masker::CfgMasker;
+pub(crate) use masker::cover_forced_bytes;

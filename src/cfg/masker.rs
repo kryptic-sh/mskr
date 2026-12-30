@@ -293,7 +293,7 @@ impl CfgMasker {
             }
 
             let capped = forced.len() == max_bytes;
-            let cover = self.cover_forced_bytes(&forced, capped);
+            let cover = cover_forced_bytes(&self.trie, &forced, capped);
             if cover.is_empty() {
                 break;
             }
@@ -321,65 +321,65 @@ impl CfgMasker {
         }
         Ok(emitted)
     }
+}
 
-    /// Computes a valid non-empty, non-EOS tokenization cover of `forced` via backward DP,
-    /// preferring the longest match at each byte offset whose target can complete the cover.
-    ///
-    /// When `capped` is `false`, a cover must reach `forced.len()` exactly so non-byte-complete
-    /// vocabularies never get stranded mid-prefix. When `capped` is `true` (`forced` was
-    /// truncated by the `max_bytes` budget), any end position within the final `max_token_len`
-    /// bytes is accepted as a valid cover endpoint.
-    fn cover_forced_bytes(&self, forced: &[u8], capped: bool) -> Vec<(usize, TokenId)> {
-        let n = forced.len();
-        let min_end = if capped {
-            n.saturating_sub(self.trie.max_token_len())
-        } else {
-            n
-        };
+/// Computes a valid non-empty, non-EOS tokenization cover of `forced` via backward DP,
+/// preferring the longest match at each byte offset whose target can complete the cover.
+///
+/// When `capped` is `false`, a cover must reach `forced.len()` exactly so non-byte-complete
+/// vocabularies never get stranded mid-prefix. When `capped` is `true` (`forced` was
+/// truncated by the `max_bytes` budget), any end position within the final `max_token_len`
+/// bytes is accepted as a valid cover endpoint.
+pub fn cover_forced_bytes(trie: &TokenTrie, forced: &[u8], capped: bool) -> Vec<(usize, TokenId)> {
+    let n = forced.len();
+    let min_end = if capped {
+        n.saturating_sub(trie.max_token_len())
+    } else {
+        n
+    };
 
-        let mut reachable = vec![false; n + 1];
-        for slot in &mut reachable[min_end..=n] {
-            *slot = true;
-        }
-        let mut choice: Vec<Option<(usize, TokenId)>> = vec![None; n];
-
-        for i in (0..n).rev() {
-            let mut best: Option<(usize, TokenId)> = None;
-            for (len, tokens) in self.trie.prefix_matches(&forced[i..]) {
-                if len == 0 {
-                    continue;
-                }
-                let next = i + len;
-                if !reachable[next] {
-                    continue;
-                }
-                let Some(tok) = tokens.iter().copied().find(|&id| !self.trie.is_eos(id)) else {
-                    continue;
-                };
-                // `prefix_matches` yields strictly increasing lengths, so the last valid match
-                // is the longest non-EOS match that still reaches a valid cover endpoint.
-                best = Some((len, tok));
-            }
-            if best.is_some() {
-                reachable[i] = true;
-                choice[i] = best;
-            }
-        }
-
-        let mut plan = Vec::new();
-        let mut pos = 0usize;
-        while pos < n {
-            let Some((len, tok)) = choice[pos] else {
-                break;
-            };
-            plan.push((len, tok));
-            pos += len;
-        }
-        if pos < min_end {
-            return Vec::new();
-        }
-        plan
+    let mut reachable = vec![false; n + 1];
+    for slot in &mut reachable[min_end..=n] {
+        *slot = true;
     }
+    let mut choice: Vec<Option<(usize, TokenId)>> = vec![None; n];
+
+    for i in (0..n).rev() {
+        let mut best: Option<(usize, TokenId)> = None;
+        for (len, tokens) in trie.prefix_matches(&forced[i..]) {
+            if len == 0 {
+                continue;
+            }
+            let next = i + len;
+            if !reachable[next] {
+                continue;
+            }
+            let Some(tok) = tokens.iter().copied().find(|&id| !trie.is_eos(id)) else {
+                continue;
+            };
+            // `prefix_matches` yields strictly increasing lengths, so the last valid match
+            // is the longest non-EOS match that still reaches a valid cover endpoint.
+            best = Some((len, tok));
+        }
+        if best.is_some() {
+            reachable[i] = true;
+            choice[i] = best;
+        }
+    }
+
+    let mut plan = Vec::new();
+    let mut pos = 0usize;
+    while pos < n {
+        let Some((len, tok)) = choice[pos] else {
+            break;
+        };
+        plan.push((len, tok));
+        pos += len;
+    }
+    if pos < min_end {
+        return Vec::new();
+    }
+    plan
 }
 
 #[cfg(test)]

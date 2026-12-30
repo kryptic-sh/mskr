@@ -6,9 +6,11 @@
 //! - Iterative dialect, keyword, and `$ref` validation ([`validate`]),
 //! - Normalized schema IR arena ([`ir`]) and cycle-safe `allOf` / sibling / `patternProperties`
 //!   intersection ([`intersect`]),
-//! - Exact arbitrary-precision numeric range and `multipleOf` DFA compilation ([`number`]), and
-//! - RFC 8259 JSON string length, pattern, format, and literal DFA compilation ([`string`]).
+//! - Exact arbitrary-precision numeric range and `multipleOf` DFA compilation ([`number`]),
+//! - RFC 8259 JSON string length, pattern, format, and literal DFA compilation ([`string`]), and
+//! - Iterative IR-to-[`crate::Cfg`] lowering and Lark `%json` splicing ([`compile`]).
 
+pub mod compile;
 pub mod intersect;
 pub mod ir;
 pub mod json;
@@ -17,6 +19,12 @@ mod raw;
 pub mod string;
 pub mod validate;
 
+pub use compile::JsonSchemaOptions;
+pub use compile::compile_json_schema;
+pub use compile::compile_json_schema_value;
+pub use compile::compile_schema_ir_to_cfg;
+pub use compile::splice_json_schema_into_cfg;
+pub use compile::splice_schema_ir_into_cfg;
 pub use intersect::build_schema_ir;
 pub use intersect::compile_schema_ir;
 pub use ir::ArraySchema;
